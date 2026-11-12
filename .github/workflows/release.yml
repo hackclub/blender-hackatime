@@ -41,6 +41,7 @@ jobs:
           mkdir -p dist
           "$BLENDER" --command extension validate blender_hackatime
           "$BLENDER" --command extension build --source-dir blender_hackatime --output-dir dist
+          cp dist/blender_hackatime-*.zip dist/blender-hackatime.zip
 
       - name: Publish the release
         env:
