@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from http.server import ThreadingHTTPServer
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "blender_hackatime"))
@@ -15,10 +16,10 @@ import cli
 import core
 import fake_hackatime
 
-REAL_CLI = os.environ.get("WAKATIME_CLI") or cli.find_cli()
+REAL_CLI = os.environ.get("HACKATIME_CLI") or cli.find_hackatime()
 
 
-@unittest.skipUnless(REAL_CLI, "needs a wakatime-cli in ~/.wakatime or WAKATIME_CLI")
+@unittest.skipUnless(REAL_CLI, "needs a hackatime-cli in ~/.wakatime or HACKATIME_CLI")
 class SenderTest(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp(prefix="bh-home-")
@@ -27,9 +28,12 @@ class SenderTest(unittest.TestCase):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), fake_hackatime.make_handler(self.log))
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.shutdown)
-        previous = os.environ.get("WAKATIME_HOME")
-        os.environ["WAKATIME_HOME"] = self.home
-        self.addCleanup(lambda: os.environ.pop("WAKATIME_HOME") if previous is None else os.environ.__setitem__("WAKATIME_HOME", previous))
+        # the uploader looks for AI chat logs in the home folder
+        home = mock.patch.dict(os.environ, {name: self.home for name in ("WAKATIME_HOME", "HOME", "USERPROFILE")})
+        home.start()
+        self.addCleanup(home.stop)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        os.environ.pop("CODEX_HOME", None)
         os.makedirs(cli.resource_dir())
         shutil.copy2(REAL_CLI, os.path.join(cli.resource_dir(), cli.build_name() + cli.exe_suffix()))
         cli.write_config({

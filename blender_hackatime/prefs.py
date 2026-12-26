@@ -43,7 +43,7 @@ class BlenderHackatimePreferences(bpy.types.AddonPreferences):
         column.label(text=f"API URL: {config.get('api_url', 'not set')}")
         column.label(text="API key: set" if config.get("api_key") else "API key: not set", icon="CHECKMARK" if config.get("api_key") else "ERROR")
         found = cli.find_cli()
-        column.label(text=f"wakatime-cli: {found}" if found else "wakatime-cli: not found, it will be downloaded")
+        column.label(text=f"Uploader: {found}" if found else "Uploader: not found, hackatime-cli will be downloaded")
         if sender is not None and sender.last_error:
             column.label(text=f"Last error: {sender.last_error}", icon="ERROR")
         layout.operator(BLENDERHACKATIME_OT_set_key.bl_idname, icon="KEYINGSET")

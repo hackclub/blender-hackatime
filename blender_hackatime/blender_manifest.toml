@@ -15,5 +15,5 @@ license = ["SPDX:MIT"]
 copyright = ["2026 Hack Club"]
 
 [permissions]
-network = "Download wakatime-cli and send heartbeats to Hackatime"
-files = "Read ~/.wakatime.cfg and run wakatime-cli"
+network = "Download hackatime-cli and send heartbeats to Hackatime"
+files = "Read ~/.wakatime.cfg and run hackatime-cli"

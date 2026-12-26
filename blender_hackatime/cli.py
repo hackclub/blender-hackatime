@@ -1,4 +1,5 @@
 import configparser
+import hashlib
 import json
 import os
 import platform
@@ -12,8 +13,10 @@ import time
 import urllib.request
 import zipfile
 
-CLI_VERSION = "v2.28.4"
-RELEASE_URL = "https://github.com/wakatime/wakatime-cli/releases/download/{version}/{build}.zip"
+RELEASE_URL = "https://github.com/hackclub/hackatime-cli/releases/latest/download"
+CHECKSUMS = "checksums_sha256.txt"
+HACKATIME = "hackatime-cli"
+WAKATIME = "wakatime-cli"
 FALLBACK_PATHS = ("/opt/wakatime/wakatime-cli-linux-amd64",)
 DEFAULT_API_URL = "https://hackatime.hackclub.com/api/hackatime/v1"
 DOWNLOAD_RETRY_SECONDS = 300.0
@@ -47,38 +50,71 @@ def config_path():
     return os.path.join(wakatime_home(), ".wakatime.cfg")
 
 
-def build_name():
+def build_name(flavor=HACKATIME):
     system = {"win32": "windows", "darwin": "darwin"}.get(sys.platform, "linux")
     machine = platform.machine().lower()
     arch = ARCHITECTURES.get(machine, "arm" if machine.startswith("arm") else machine)
-    return f"wakatime-cli-{system}-{arch}"
+    return f"{flavor}-{system}-{arch}"
 
 
 def exe_suffix():
     return ".exe" if sys.platform == "win32" else ""
 
 
-def find_cli():
+def usable(path):
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def find_hackatime():
+    path = os.path.join(resource_dir(), build_name() + exe_suffix())
+    return path if usable(path) else None
+
+
+def find_wakatime():
     candidates = [
-        os.path.join(resource_dir(), build_name() + exe_suffix()),
-        os.path.join(resource_dir(), "wakatime-cli" + exe_suffix()),
+        os.path.join(resource_dir(), build_name(WAKATIME) + exe_suffix()),
+        os.path.join(resource_dir(), WAKATIME + exe_suffix()),
         *FALLBACK_PATHS,
     ]
-    for path in candidates:
-        if os.path.isfile(path) and os.access(path, os.X_OK):
-            return path
-    return None
+    return next((path for path in candidates if usable(path)), None)
+
+
+def find_cli():
+    return find_hackatime() or find_wakatime()
+
+
+def is_wakatime(cli):
+    return os.path.basename(cli).lower().startswith(WAKATIME)
+
+
+def fetch(name, path):
+    with urllib.request.urlopen(f"{RELEASE_URL}/{name}", timeout=60) as response, open(path, "wb") as out:
+        shutil.copyfileobj(response, out)
+
+
+def listed_checksum(text, name):
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].lstrip("*") == name:
+            return parts[0].lower()
+    raise RuntimeError(f"the release does not list {name}")
 
 
 def download_cli():
     member = build_name() + exe_suffix()
-    url = RELEASE_URL.format(version=CLI_VERSION, build=build_name())
+    name = build_name() + ".zip"
     target_dir = resource_dir()
     os.makedirs(target_dir, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target_dir) as tmp:
-        archive = os.path.join(tmp, "wakatime-cli.zip")
-        with urllib.request.urlopen(url, timeout=60) as response, open(archive, "wb") as out:
-            shutil.copyfileobj(response, out)
+        archive = os.path.join(tmp, name)
+        checksums = os.path.join(tmp, CHECKSUMS)
+        fetch(CHECKSUMS, checksums)
+        fetch(name, archive)
+        with open(checksums, encoding="utf-8") as listed:
+            wanted = listed_checksum(listed.read(), name)
+        with open(archive, "rb") as downloaded:
+            if hashlib.sha256(downloaded.read()).hexdigest() != wanted:
+                raise RuntimeError("the download is not the file the release lists")
         with zipfile.ZipFile(archive) as zf:
             zf.extract(member, tmp)
         source = os.path.join(tmp, member)
@@ -97,6 +133,17 @@ def read_config():
     if not parser.has_section("settings"):
         return {}
     return dict(parser.items("settings"))
+
+
+def quiet_options():
+    return {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+
+
+def server_args(cli):
+    # wakatime-cli needs the address, as its own default is another server
+    if is_wakatime(cli) and not read_config().get("api_url"):
+        return ["--api-url", DEFAULT_API_URL]
+    return []
 
 
 def update_settings(text, values):
@@ -262,30 +309,27 @@ class Sender:
             self.log(f"Blender Hackatime: {message}")
 
     def _find_or_download(self):
-        if self.cli and os.path.isfile(self.cli):
-            return self.cli
-        self.cli = find_cli()
+        self.cli = find_hackatime()
         if self.cli:
             return self.cli
         now = time.monotonic()
-        if self.download_failed_at is not None and now - self.download_failed_at < DOWNLOAD_RETRY_SECONDS:
-            return None
-        try:
-            self.cli = download_cli()
-        except Exception as exc:
-            self.download_failed_at = now
-            raise RuntimeError(f"could not download wakatime-cli: {exc}") from exc
+        if self.download_failed_at is None or now - self.download_failed_at >= DOWNLOAD_RETRY_SECONDS:
+            try:
+                self.cli = download_cli()
+                return self.cli
+            except Exception as exc:
+                self.download_failed_at = now
+                self._report(f"could not download {HACKATIME}: {exc}")
+        self.cli = find_wakatime()
         return self.cli
 
     def _spawn(self, cli, batch, wait):
         first, extra = batch[0], batch[1:]
-        args = [cli, *heartbeat_args(first), "--plugin", self.plugin]
+        args = [cli, *heartbeat_args(first), "--plugin", self.plugin, *server_args(cli)]
         if extra:
             args.append("--extra-heartbeats")
-        options = {"stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE if wait else subprocess.DEVNULL}
-        if sys.platform == "win32":
-            options["creationflags"] = subprocess.CREATE_NO_WINDOW
-        elif not wait:
+        options = {"stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE if wait else subprocess.DEVNULL, **quiet_options()}
+        if sys.platform != "win32" and not wait:
             options["start_new_session"] = True
         if extra:
             with tempfile.TemporaryFile() as stdin:
@@ -301,9 +345,9 @@ class Sender:
         except subprocess.TimeoutExpired:
             process.kill()
             process.communicate()
-            raise RuntimeError("wakatime-cli timed out")
+            raise RuntimeError(f"{os.path.basename(cli)} timed out")
         if process.returncode not in OFFLINE_EXIT_CODES:
             message = stderr.decode(errors="replace").strip().splitlines()
-            raise RuntimeError(f"wakatime-cli exited with {process.returncode}: {message[-1] if message else ''}")
+            raise RuntimeError(f"{os.path.basename(cli)} exited with {process.returncode}: {message[-1] if message else ''}")
         self.last_error = ""
         self.logged = None

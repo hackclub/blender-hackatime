@@ -1,6 +1,12 @@
+import hashlib
 import os
+import pathlib
+import shutil
 import sys
+import tempfile
 import unittest
+import zipfile
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "blender_hackatime"))
 
@@ -214,6 +220,78 @@ class HelpersTest(unittest.TestCase):
     def test_config_update_creates_settings(self):
         self.assertEqual(cli.update_settings("", {"api_key": "k"}), "[settings]\napi_key = k\n")
         self.assertEqual(cli.update_settings("[git]\na = b", {"api_key": "k"}), "[git]\na = b\n\n[settings]\napi_key = k\n")
+
+
+class UploaderTest(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="bh-home-")
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+        self.release = pathlib.Path(self.home, "release")
+        self.release.mkdir()
+        for patch in (
+            mock.patch.dict(os.environ, {"WAKATIME_HOME": self.home}),
+            mock.patch.object(cli, "RELEASE_URL", self.release.as_uri()),
+            mock.patch.object(cli, "FALLBACK_PATHS", ()),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.errors = []
+        self.sender = cli.Sender("test", log=self.errors.append)
+
+    def publish(self, checksum=None):
+        archive = self.release / (cli.build_name() + ".zip")
+        with zipfile.ZipFile(archive, "w") as zf:
+            zf.writestr(cli.build_name() + cli.exe_suffix(), b"new uploader")
+        checksum = checksum or hashlib.sha256(archive.read_bytes()).hexdigest()
+        (self.release / cli.CHECKSUMS).write_text(f"{'0' * 64}  other.zip\n{checksum}  {archive.name}\n")
+
+    def install(self, name):
+        os.makedirs(cli.resource_dir(), exist_ok=True)
+        path = os.path.join(cli.resource_dir(), name + cli.exe_suffix())
+        with open(path, "wb") as out:
+            out.write(b"old uploader")
+        os.chmod(path, 0o755)
+        return path
+
+    def test_downloads_hackatime_cli(self):
+        self.publish()
+        path = self.sender._find_or_download()
+        self.assertEqual(os.path.basename(path), cli.build_name() + cli.exe_suffix())
+        self.assertIn("hackatime-cli-", path)
+        with open(path, "rb") as installed:
+            self.assertEqual(installed.read(), b"new uploader")
+        self.assertEqual(os.listdir(cli.resource_dir()), [os.path.basename(path)])
+
+    def test_hackatime_cli_is_preferred_and_kept(self):
+        self.install(cli.build_name(cli.WAKATIME))
+        path = self.install(cli.build_name())
+        self.assertEqual(self.sender._find_or_download(), path)
+        self.assertEqual(cli.find_cli(), path)
+
+    def test_installed_wakatime_cli_does_not_stop_the_download(self):
+        self.install(cli.build_name(cli.WAKATIME))
+        self.publish()
+        self.assertIn("hackatime-cli-", self.sender._find_or_download())
+
+    def test_wrong_checksum_is_refused(self):
+        self.publish(checksum="1" * 64)
+        self.assertIsNone(self.sender._find_or_download())
+        self.assertIsNone(cli.find_cli())
+        self.assertIn("not the file the release lists", self.errors[0])
+
+    def test_wakatime_cli_is_the_backup_and_the_download_is_retried(self):
+        backup = self.install(cli.build_name(cli.WAKATIME))
+        self.assertEqual(self.sender._find_or_download(), backup)
+        self.publish()
+        self.assertEqual(self.sender._find_or_download(), backup)
+        self.sender.download_failed_at -= cli.DOWNLOAD_RETRY_SECONDS
+        self.assertIn("hackatime-cli-", self.sender._find_or_download())
+
+    def test_wakatime_cli_gets_the_hackatime_address(self):
+        self.assertEqual(cli.server_args("/x/wakatime-cli-linux-amd64"), ["--api-url", cli.DEFAULT_API_URL])
+        self.assertEqual(cli.server_args("/x/hackatime-cli-linux-amd64"), [])
+        cli.write_config({"api_url": "https://example.test/api"})
+        self.assertEqual(cli.server_args("/x/wakatime-cli-linux-amd64"), [])
 
 
 if __name__ == "__main__":

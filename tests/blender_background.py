@@ -1,6 +1,7 @@
 import importlib
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -71,7 +72,7 @@ def run():
     check("queued lineno", queued.get("lineno") == 2, queued.get("lineno"))
     check("queued cursorpos", queued.get("cursorpos") == 5, queued.get("cursorpos"))
     check("queued lines", queued.get("lines") == 3, queued.get("lines"))
-    check("queued category coding is left out by wakatime-cli", queued.get("category") in (None, "coding"), str(queued.get("category")))
+    check("queued category coding is left out by the uploader", queued.get("category") in (None, "coding"), str(queued.get("category")))
     check("queued language", queued.get("language") == "Python", queued.get("language"))
     check("queued is_write false", queued.get("is_write") is False, queued.get("is_write"))
     check("queued project", queued.get("project") == "rocket", queued.get("project"))
@@ -79,8 +80,10 @@ def run():
     check("queued keeps its time", queued.get("time", 0) < write.get("time", 0) - 1, f"{queued.get('time')} vs {write.get('time')}")
     check("write is_write true", write.get("is_write") is True, write.get("is_write"))
     blender_version = ".".join(str(part) for part in bpy.app.version)
+    with open(os.path.join(os.path.dirname(__file__), "..", "blender_hackatime", "blender_manifest.toml"), encoding="utf-8") as manifest:
+        addon_version = re.search(r'^version = "(.+)"', manifest.read(), re.M).group(1)
     agent = entries[0]["user_agent"] or ""
-    check("user agent", f"blender/{blender_version} blender-hackatime/0.1.0" in agent, agent)
+    check("user agent", f"blender/{blender_version} blender-hackatime/{addon_version}" in agent, agent)
 
     external = bpy.data.texts.load(external_path)
     set_cursor(external, 3, 2)
