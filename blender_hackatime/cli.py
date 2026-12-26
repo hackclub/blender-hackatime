@@ -29,7 +29,7 @@ AI_KEY = "ai_logs_last_parsed_at"
 AI_DATE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")
 AI_WRITE_SECONDS = 30.0
 AI_RETRY_SECONDS = 600.0
-EARLIEST_CLOCK = 1796083200  # 2026-12-01; an earlier time means the clock is wrong
+EARLIEST_CLOCK = 1796083200
 
 ARCHITECTURES = {
     "x86_64": "amd64",
@@ -58,7 +58,6 @@ def config_path():
 
 
 def internal_path():
-    """Where the uploader keeps its own values."""
     if os.environ.get("WAKATIME_HOME"):
         return os.path.join(wakatime_home(), "wakatime-internal.cfg")
     return os.path.join(resource_dir(), "wakatime-internal.cfg")
@@ -154,7 +153,6 @@ def ai_disabled():
 
 
 def ai_start_date():
-    """Since when the uploader reads AI chat logs, "" if never set, None if that cannot be read."""
     parser = configparser.ConfigParser(interpolation=None, strict=False)
     try:
         with open(internal_path(), encoding="utf-8-sig") as internal:
@@ -173,7 +171,6 @@ def quiet_options():
 
 def write_ai_start_date(cli):
     date = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    # the uploader does the writing, as it has a lock on the file
     subprocess.run(
         [cli, "--config", internal_path(), "--config-section", "internal", "--config-write", f"{AI_KEY}={date}"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -192,7 +189,6 @@ def knows_ai_flag(cli):
 
 
 def server_args(cli):
-    # wakatime-cli needs the address, as its own default is another server
     if is_wakatime(cli) and not read_config().get("api_url"):
         return ["--api-url", DEFAULT_API_URL]
     return []
@@ -379,13 +375,11 @@ class Sender:
         return self.cli
 
     def _set_ai_start(self, cli):
-        """Without a start date the uploader would also send AI chats from before the install."""
         if ai_disabled() or ai_start_date() != "" or time.time() < EARLIEST_CLOCK:
             return
         now = time.monotonic()
         if self.ai_tried_at is not None and now - self.ai_tried_at < AI_RETRY_SECONDS:
             return
-        # a file that is just being saved looks empty for a moment
         time.sleep(0.1)
         if ai_start_date() != "":
             return

@@ -30,7 +30,6 @@ class SenderTest(unittest.TestCase):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), fake_hackatime.make_handler(self.log))
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.shutdown)
-        # the uploader looks for AI chat logs in the home folder
         home = mock.patch.dict(os.environ, {name: self.home for name in ("WAKATIME_HOME", "HOME", "USERPROFILE")})
         home.start()
         self.addCleanup(home.stop)
@@ -92,7 +91,6 @@ class SenderTest(unittest.TestCase):
         self.assertTrue(all(os.path.normpath(h["entity"]) == core.UNSAVED_BLEND for h in entries))
 
     def ai_chat(self, name, age):
-        """An edit by an AI tool, that long ago; returns the edited file."""
         folder = os.path.join(self.home, name)
         path = os.path.join(folder, name + ".py")
         os.makedirs(folder)
