@@ -4,6 +4,7 @@ import json
 import os
 import platform
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,12 @@ DOWNLOAD_RETRY_SECONDS = 300.0
 PROCESS_TIMEOUT_SECONDS = 600.0
 OFFLINE_EXIT_CODES = (0, 102, 112)
 PREPARE = "prepare"
+AI_FLAG = "--sync-ai-disabled"
+AI_KEY = "ai_logs_last_parsed_at"
+AI_DATE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")
+AI_WRITE_SECONDS = 30.0
+AI_RETRY_SECONDS = 600.0
+EARLIEST_CLOCK = 1796083200  # 2026-12-01; an earlier time means the clock is wrong
 
 ARCHITECTURES = {
     "x86_64": "amd64",
@@ -48,6 +55,13 @@ def resource_dir():
 
 def config_path():
     return os.path.join(wakatime_home(), ".wakatime.cfg")
+
+
+def internal_path():
+    """Where the uploader keeps its own values."""
+    if os.environ.get("WAKATIME_HOME"):
+        return os.path.join(wakatime_home(), "wakatime-internal.cfg")
+    return os.path.join(resource_dir(), "wakatime-internal.cfg")
 
 
 def build_name(flavor=HACKATIME):
@@ -135,8 +149,46 @@ def read_config():
     return dict(parser.items("settings"))
 
 
+def ai_disabled():
+    return read_config().get("sync_ai_disabled", "").strip().lower() == "true"
+
+
+def ai_start_date():
+    """Since when the uploader reads AI chat logs, "" if never set, None if that cannot be read."""
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        with open(internal_path(), encoding="utf-8-sig") as internal:
+            parser.read_file(internal)
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeError, configparser.Error):
+        return None
+    date = parser.get("internal", AI_KEY, fallback="").strip()
+    return date if AI_DATE.match(date) else ""
+
+
 def quiet_options():
     return {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+
+
+def write_ai_start_date(cli):
+    date = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    # the uploader does the writing, as it has a lock on the file
+    subprocess.run(
+        [cli, "--config", internal_path(), "--config-section", "internal", "--config-write", f"{AI_KEY}={date}"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        timeout=AI_WRITE_SECONDS, **quiet_options(),
+    )
+
+
+def knows_ai_flag(cli):
+    if not is_wakatime(cli):
+        return True
+    try:
+        text = subprocess.run([cli, "--help"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, **quiet_options()).stdout
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return AI_FLAG.encode() in text
 
 
 def server_args(cli):
@@ -240,6 +292,7 @@ class Sender:
         self.lock = threading.Lock()
         self.cli = None
         self.download_failed_at = None
+        self.ai_tried_at = None
         self.last_error = ""
         self.logged = None
 
@@ -295,6 +348,8 @@ class Sender:
             batch.extend(more)
             try:
                 cli = self._find_or_download()
+                if cli:
+                    self._set_ai_start(cli)
                 if cli and batch:
                     self._spawn(cli, batch, wait=True)
             except Exception as exc:
@@ -323,9 +378,28 @@ class Sender:
         self.cli = find_wakatime()
         return self.cli
 
+    def _set_ai_start(self, cli):
+        """Without a start date the uploader would also send AI chats from before the install."""
+        if ai_disabled() or ai_start_date() != "" or time.time() < EARLIEST_CLOCK:
+            return
+        now = time.monotonic()
+        if self.ai_tried_at is not None and now - self.ai_tried_at < AI_RETRY_SECONDS:
+            return
+        # a file that is just being saved looks empty for a moment
+        time.sleep(0.1)
+        if ai_start_date() != "":
+            return
+        self.ai_tried_at = now
+        try:
+            write_ai_start_date(cli)
+        except (OSError, subprocess.SubprocessError) as exc:
+            self._report(f"could not record a start date for AI chat logs: {exc}")
+
     def _spawn(self, cli, batch, wait):
         first, extra = batch[0], batch[1:]
         args = [cli, *heartbeat_args(first), "--plugin", self.plugin, *server_args(cli)]
+        if not ai_start_date() and knows_ai_flag(cli):
+            args.append(AI_FLAG)
         if extra:
             args.append("--extra-heartbeats")
         options = {"stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE if wait else subprocess.DEVNULL, **quiet_options()}

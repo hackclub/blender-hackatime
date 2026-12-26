@@ -16,4 +16,4 @@ copyright = ["2026 Hack Club"]
 
 [permissions]
 network = "Download hackatime-cli and send heartbeats to Hackatime"
-files = "Read ~/.wakatime.cfg and run hackatime-cli"
+files = "Read ~/.wakatime.cfg and AI chat logs, run hackatime-cli"

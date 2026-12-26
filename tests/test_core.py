@@ -4,6 +4,7 @@ import pathlib
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from unittest import mock
@@ -253,6 +254,10 @@ class UploaderTest(unittest.TestCase):
         os.chmod(path, 0o755)
         return path
 
+    def internal(self, text):
+        with open(cli.internal_path(), "w", encoding="utf-8") as out:
+            out.write(text)
+
     def test_downloads_hackatime_cli(self):
         self.publish()
         path = self.sender._find_or_download()
@@ -292,6 +297,41 @@ class UploaderTest(unittest.TestCase):
         self.assertEqual(cli.server_args("/x/hackatime-cli-linux-amd64"), [])
         cli.write_config({"api_url": "https://example.test/api"})
         self.assertEqual(cli.server_args("/x/wakatime-cli-linux-amd64"), [])
+
+    def test_ai_start_date(self):
+        self.assertEqual(cli.ai_start_date(), "")
+        self.internal("[internal]\nother = 1\n")
+        self.assertEqual(cli.ai_start_date(), "")
+        self.internal("[internal]\nai_logs_last_parsed_at  = 2026-12-26T21:00:00Z\n")
+        self.assertEqual(cli.ai_start_date(), "2026-12-26T21:00:00Z")
+        self.internal("not a config file\n")
+        self.assertIsNone(cli.ai_start_date())
+
+    def test_ai_start_date_is_written_only_when_missing(self):
+        with mock.patch.object(cli, "write_ai_start_date") as write:
+            self.sender._set_ai_start("x")
+            self.assertEqual(write.call_count, 1)
+            self.sender._set_ai_start("x")
+            self.assertEqual(write.call_count, 1, "tried again too soon")
+            self.sender.ai_tried_at = None
+            for text in ("[internal]\nai_logs_last_parsed_at = 2026-01-02T03:04:05Z\n", "not a config file\n"):
+                self.internal(text)
+                self.sender._set_ai_start("x")
+            os.remove(cli.internal_path())
+            with mock.patch.object(time, "time", return_value=1000.0):
+                self.sender._set_ai_start("x")
+            cli.write_config({"sync_ai_disabled": "true"})
+            self.sender._set_ai_start("x")
+            self.assertEqual(write.call_count, 1)
+
+    def test_no_ai_logs_without_a_start_date(self):
+        heartbeat = core.resolve(scene(), "/tmp/rocket/ship.blend")
+        with mock.patch.object(cli.subprocess, "Popen") as run:
+            self.sender._spawn("/x/hackatime-cli-linux-amd64", [heartbeat], wait=False)
+            self.assertIn(cli.AI_FLAG, run.call_args.args[0])
+            self.internal("[internal]\nai_logs_last_parsed_at = 2026-01-02T03:04:05Z\n")
+            self.sender._spawn("/x/hackatime-cli-linux-amd64", [heartbeat], wait=False)
+            self.assertNotIn(cli.AI_FLAG, run.call_args.args[0])
 
 
 if __name__ == "__main__":

@@ -6,6 +6,8 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
+from datetime import datetime, timedelta, timezone
 from http.server import ThreadingHTTPServer
 from unittest import mock
 
@@ -39,7 +41,7 @@ class SenderTest(unittest.TestCase):
         cli.write_config({
             "api_url": f"http://127.0.0.1:{self.server.server_port}/api/hackatime/v1",
             "api_key": "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
-            "heartbeat_rate_limit_seconds": "0", "sync_ai_disabled": "true",
+            "heartbeat_rate_limit_seconds": "0",
         })
         self.blend = os.path.join(self.home, "rocket", "ship.blend")
         os.makedirs(os.path.dirname(self.blend))
@@ -88,6 +90,57 @@ class SenderTest(unittest.TestCase):
         self.assertEqual(self.errors, [])
         self.assertEqual(sorted(h["lineno"] for h in entries), [8, 9])
         self.assertTrue(all(os.path.normpath(h["entity"]) == core.UNSAVED_BLEND for h in entries))
+
+    def ai_chat(self, name, age):
+        """An edit by an AI tool, that long ago; returns the edited file."""
+        folder = os.path.join(self.home, name)
+        path = os.path.join(folder, name + ".py")
+        os.makedirs(folder)
+        with open(path, "w", encoding="utf-8") as out:
+            out.write("a\nb\n")
+        start = datetime.now(timezone.utc) - age
+        session, ids = str(uuid.uuid4()), [str(uuid.uuid4()) for _ in range(3)]
+        messages = [
+            ("user", {"role": "user", "content": "change it"}, {}),
+            ("assistant", {
+                "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-4-5",
+                "content": [{"type": "tool_use", "id": "toolu_1", "name": "Edit", "input": {"file_path": path, "old_string": "a", "new_string": "a\nb"}}],
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            }, {}),
+            ("user", {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}]}, {
+                "toolUseResult": {
+                    "filePath": path, "oldString": "a", "newString": "a\nb", "originalFile": "a\n",
+                    "structuredPatch": [{"oldStart": 1, "oldLines": 1, "newStart": 1, "newLines": 2, "lines": ["-a", "+a", "+b"]}],
+                },
+            }),
+        ]
+        logs = os.path.join(self.home, ".claude", "projects", name)
+        os.makedirs(logs)
+        with open(os.path.join(logs, session + ".jsonl"), "w", encoding="utf-8") as out:
+            for index, (kind, message, extra) in enumerate(messages):
+                out.write(json.dumps({
+                    "type": kind, "uuid": ids[index], "parentUuid": ids[index - 1] if index else None, "sessionId": session,
+                    "cwd": folder, "version": "2.1.0", "gitBranch": "main", "userType": "external", "isSidechain": False,
+                    "timestamp": (start + timedelta(seconds=index)).strftime("%Y-%m-%dT%H:%M:%S.000Z"), "message": message, **extra,
+                }) + "\n")
+        return path
+
+    def test_sends_ai_chats_from_the_install_on_only(self):
+        self.ai_chat("before", timedelta(days=200))
+        self.sender.prepare()
+        end = time.time() + 30
+        while not cli.ai_start_date() and time.time() < end:
+            time.sleep(0.1)
+        self.assertTrue(cli.ai_start_date())
+        time.sleep(1.5)
+        self.ai_chat("after", timedelta(0))
+        time.sleep(3)
+        self.sender.submit([self.heartbeat(1, self.blend, time.time())])
+        entries = self.received(2)
+        self.sender.stop()
+        self.assertEqual(self.errors, [])
+        names = {os.path.basename(h["entity"]) for h in entries}
+        self.assertEqual(names, {"after.py", "ship.blend"})
 
 
 if __name__ == "__main__":
