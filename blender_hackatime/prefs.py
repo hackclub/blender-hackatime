@@ -1,6 +1,6 @@
 import bpy
 
-from . import cli, hooks
+from . import cli, hooks, update_ui
 
 
 class BLENDERHACKATIME_OT_set_key(bpy.types.Operator):
@@ -47,6 +47,7 @@ class BlenderHackatimePreferences(bpy.types.AddonPreferences):
         if sender is not None and sender.last_error:
             column.label(text=f"Last error: {sender.last_error}", icon="ERROR")
         layout.operator(BLENDERHACKATIME_OT_set_key.bl_idname, icon="KEYINGSET")
+        update_ui.draw_preferences(layout)
 
 
 classes = (BLENDERHACKATIME_OT_set_key, BlenderHackatimePreferences)
