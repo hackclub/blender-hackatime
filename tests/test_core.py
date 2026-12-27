@@ -169,6 +169,69 @@ class TrackerTest(unittest.TestCase):
         self.assertTrue(self.sent[0]["is_write"])
 
 
+class CountsTest(unittest.TestCase):
+    def setUp(self):
+        self.sent = []
+        self.clock = Clock()
+        self.measured = []
+        self.tracker = core.Tracker(self.sent.extend, clock=self.clock, measure=self.measure)
+        self.blend = os.path.join(os.sep, "work", "rocket", "ship.blend")
+        self.tracker.file_loaded(self.blend)
+
+    def measure(self):
+        self.measured.append(self.clock.now)
+        return 98
+
+    def counts(self):
+        return [(h["lines"], h["human_line_changes"]) for h in self.sent]
+
+    def test_edits_since_the_last_heartbeat(self):
+        self.tracker.activity(scene())
+        for _ in range(3):
+            self.tracker.edited()
+        self.tracker.activity(scene())
+        self.clock.now += core.HEARTBEAT_INTERVAL
+        self.tracker.activity(scene())
+        self.clock.now += core.HEARTBEAT_INTERVAL
+        self.tracker.activity(scene())
+        self.assertEqual(self.counts(), [(98, 0), (98, 3), (98, 0)])
+
+    def test_the_scene_is_measured_only_when_a_heartbeat_is_sent(self):
+        for _ in range(50):
+            self.tracker.activity(scene())
+        self.assertEqual(len(self.measured), 1)
+
+    def test_scripts_keep_their_lines_and_leave_the_edits(self):
+        self.tracker.edited()
+        self.tracker.activity(script(lines=7))
+        self.tracker.activity(scene())
+        self.assertEqual(self.counts(), [(7, None), (98, 1)])
+
+    def test_a_save_carries_the_edits(self):
+        self.tracker.edited()
+        self.tracker.blend_saved(self.blend, scene())
+        self.assertEqual(self.counts(), [(98, 1)])
+
+    def test_a_skipped_save_keeps_the_edits(self):
+        self.tracker.edited()
+        self.tracker.blend_saved(self.blend, scene())
+        self.tracker.edited()
+        self.tracker.blend_saved(self.blend, scene())
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.tracker.edits, 1)
+
+    def test_another_file_starts_from_zero(self):
+        self.tracker.edited()
+        self.tracker.file_loaded(self.blend)
+        self.tracker.activity(scene())
+        self.assertEqual(self.counts(), [(98, 0)])
+
+    def test_huge_scenes_fit_the_field(self):
+        self.tracker.measure = lambda: 5_000_000_000
+        self.tracker.activity(scene())
+        self.assertEqual(self.sent[0]["lines"], core.MAX_COUNT)
+
+
 class HelpersTest(unittest.TestCase):
     def test_categories(self):
         self.assertEqual(core.category_for("TEXT_EDITOR", "TEXT_EDITOR", "OBJECT"), "coding")
@@ -346,6 +409,27 @@ class UploaderTest(unittest.TestCase):
         self.assertIn(cli.AI_FLAG, self.command("hackatime-cli-linux-amd64", heartbeat))
         self.internal("[internal]\nai_logs_last_parsed_at = 2026-01-02T03:04:05Z\n")
         self.assertNotIn(cli.AI_FLAG, self.command("hackatime-cli-linux-amd64", heartbeat))
+
+    def test_edits_are_sent_only_when_the_uploader_knows_them(self):
+        beat = core.Heartbeat("building", core.BLEND_LANGUAGE, 1, 2, 98, edits=4)
+        heartbeat = core.resolve(beat, "/tmp/rocket/ship.blend")
+        text = core.resolve(script(), "/tmp/rocket/ship.blend")
+        cases = (
+            ("hackatime-cli-linux-amd64", b"", heartbeat, True),
+            ("wakatime-cli-linux-amd64", b"--entity --human-line-changes", heartbeat, True),
+            ("wakatime-cli-linux-amd64", b"--entity", heartbeat, False),
+            ("hackatime-cli-linux-amd64", b"", text, False),
+        )
+        for name, known, sent, expected in cases:
+            def shown(args, timeout):
+                yield
+                return mock.Mock(stdout=known)
+
+            with self.subTest(name=name, known=known), mock.patch.object(cli, "run", shown):
+                args = self.command(name, sent)
+                self.assertEqual(cli.EDITS_FLAG in args, expected)
+                if expected:
+                    self.assertEqual(args[args.index(cli.EDITS_FLAG) + 1], "4")
 
     def test_running_a_program(self):
         code = "import sys; sys.stdout.write(sys.stdin.read().upper()); sys.exit('oh no')"

@@ -61,14 +61,14 @@ class SenderTest(unittest.TestCase):
             time.sleep(0.2)
         return entries
 
-    def heartbeat(self, x, blend, when):
-        heartbeat = core.resolve(core.Heartbeat("building", core.BLEND_LANGUAGE, x, 5, 0), blend)
+    def heartbeat(self, x, blend, when, lines=0, edits=0):
+        heartbeat = core.resolve(core.Heartbeat("building", core.BLEND_LANGUAGE, x, 5, lines, edits=edits), blend)
         heartbeat["time"] = when
         return heartbeat
 
     def test_batches_reach_the_server(self):
         now = time.time()
-        self.sender.submit([self.heartbeat(1, self.blend, now - 30), self.heartbeat(2, self.blend, now - 20)])
+        self.sender.submit([self.heartbeat(1, self.blend, now - 30, 2253001, 4), self.heartbeat(2, self.blend, now - 20, 98, 6)])
         self.sender.submit([self.heartbeat(3, "", now - 10)])
         entries = self.received(3)
         self.sender.stop()
@@ -76,7 +76,7 @@ class SenderTest(unittest.TestCase):
         self.assertEqual(sorted(h["lineno"] for h in entries), [1, 2, 3])
         by_line = {h["lineno"]: h for h in entries}
         self.assertEqual(by_line[1]["project"], "rocket")
-        self.assertEqual(by_line[1]["lines"], 0)
+        self.assertEqual([(by_line[n]["lines"], by_line[n]["human_line_changes"]) for n in (1, 2, 3)], [(2253001, 4), (98, 6), (0, 0)])
         self.assertIs(by_line[1]["is_write"], False)
         self.assertEqual(by_line[1]["category"], "building")
         self.assertEqual(os.path.normpath(by_line[3]["entity"]), core.UNSAVED_BLEND)
@@ -94,7 +94,7 @@ class SenderTest(unittest.TestCase):
     def ai_chat(self, name, age):
         folder = os.path.join(self.home, name)
         path = os.path.join(folder, name + ".py")
-        os.makedirs(folder)
+        os.makedirs(folder, exist_ok=True)
         with open(path, "w", encoding="utf-8") as out:
             out.write("a\nb\n")
         start = datetime.now(timezone.utc) - age
@@ -141,6 +141,22 @@ class SenderTest(unittest.TestCase):
         self.assertEqual(self.errors, [])
         names = {os.path.basename(h["entity"]) for h in entries}
         self.assertEqual(names, {"after.py", "ship.blend"})
+
+    def test_edits_next_to_an_ai_chat_stay_blender_time(self):
+        self.sender.prepare()
+        end = time.time() + 30
+        while not cli.ai_start_date() and time.time() < end:
+            self.sender.poll()
+            time.sleep(0.1)
+        time.sleep(1.5)
+        self.ai_chat("rocket", timedelta(0))
+        time.sleep(3)
+        self.sender.submit([self.heartbeat(1, self.blend, time.time(), 98, 5)])
+        entries = self.received(2)
+        self.sender.stop()
+        self.assertEqual(self.errors, [])
+        categories = {os.path.basename(h["entity"]): h.get("category") for h in entries}
+        self.assertEqual(categories, {"rocket.py": "ai coding", "ship.blend": "building"})
 
 
 if __name__ == "__main__":

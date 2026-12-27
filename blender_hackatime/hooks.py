@@ -4,6 +4,7 @@ import os
 import time
 import tomllib
 
+import bmesh
 import bpy
 from bpy.app.handlers import persistent
 
@@ -21,6 +22,8 @@ IGNORED_KEYS = {
 }
 NON_KEY_MARKERS = ("MOUSE", "WHEEL", "TRACKPAD", "NDOF", "TIMER", "WINDOW", "ACTIONZONE", "XR_", "PEN", "ERASER", "NONE", "TEXTINPUT")
 IGNORED_AREAS = {"PREFERENCES", "FILE_BROWSER", "INFO", "CONSOLE"}
+SELECTING_MODES = ("EDIT", "POSE")
+LOOKS = (bpy.types.Light, bpy.types.Material, bpy.types.NodeTree, bpy.types.Texture, bpy.types.World)
 
 
 def read_version():
@@ -49,6 +52,9 @@ class State:
         self.text_under_pointer = None
         self.text_dirty = {}
         self.text_files = {}
+        self.input_seen = False
+        self.mode = None
+        self.object_count = 0
 
 
 state = State()
@@ -80,6 +86,40 @@ def mouse_heartbeat(window, x, y, area):
     lineno, cursorpos = core.mouse_position(x, y, window.height)
     category = core.category_for(area.type, area.ui_type, bpy.context.mode)
     return core.Heartbeat(category, core.BLEND_LANGUAGE, lineno, cursorpos, 0)
+
+
+def scene_size():
+    try:
+        meshes = {obj.data.as_pointer(): obj.data for obj in bpy.context.scene.objects if obj.type == "MESH"}
+        return sum(len(bmesh.from_edit_mesh(mesh).verts if mesh.is_editmode else mesh.vertices) for mesh in meshes.values())
+    except Exception as exc:
+        report(f"could not measure the scene: {exc}")
+        return 0
+
+
+def is_tool_running():
+    windows = bpy.context.window_manager.windows
+    return any({"UNDO", "BLOCKING"} & operator.bl_options for window in windows for operator in window.modal_operators)
+
+
+def expect_edit():
+    if is_tool_running():
+        return
+    state.input_seen = True
+    state.mode = bpy.context.mode
+    state.object_count = len(bpy.data.objects)
+
+
+def is_edit(update, mode):
+    if update.is_updated_geometry or update.is_updated_transform:
+        return True
+    if not update.is_updated_shading:
+        return False
+    return not mode.startswith(SELECTING_MODES) or isinstance(update.id, LOOKS)
+
+
+def is_playing():
+    return any(window.screen.is_animation_playing for window in bpy.context.window_manager.windows)
 
 
 def text_file(text):
@@ -139,6 +179,8 @@ def handle_event(window, event):
     if area.type == "TEXT_EDITOR":
         text = area.spaces.active.text
         state.text_under_pointer = text.name if text is not None else None
+        if not move:
+            state.input_seen = False
         if key and text is not None:
             bpy.app.timers.register(functools.partial(snapshot_text, text.name), first_interval=0.0)
         return
@@ -148,6 +190,7 @@ def handle_event(window, event):
         state.tracker.touch()
         return
     state.tracker.activity(mouse_heartbeat(window, event.mouse_x, event.mouse_y, area))
+    expect_edit()
 
 
 class BLENDERHACKATIME_OT_listener(bpy.types.Operator):
@@ -237,6 +280,23 @@ def same_file(a, b):
 
 
 @persistent
+def on_depsgraph_update(scene, depsgraph):
+    if not state.input_seen or state.tracker is None:
+        return
+    try:
+        mode = bpy.context.mode
+        if mode != state.mode:
+            state.input_seen = False
+        elif is_playing():
+            return
+        elif len(bpy.data.objects) != state.object_count or any(is_edit(update, mode) for update in depsgraph.updates):
+            state.input_seen = False
+            state.tracker.edited()
+    except Exception as exc:
+        report(str(exc))
+
+
+@persistent
 def on_save_post(*args):
     if state.tracker is None:
         return
@@ -256,6 +316,7 @@ def on_load_post(*args):
     state.timers.clear()
     state.scene_pointer = None
     state.text_under_pointer = None
+    state.input_seen = False
     state.text_dirty.clear()
     state.text_files.clear()
     state.tracker.file_loaded(bpy.data.filepath)
@@ -289,13 +350,14 @@ def shutdown():
 
 def register():
     state.sender = cli.Sender(user_agent())
-    state.tracker = core.Tracker(state.sender.submit)
+    state.tracker = core.Tracker(state.sender.submit, measure=scene_size)
     state.tracker.file_loaded(current_blend())
     state.generation += 1
     state.listeners.clear()
     bpy.utils.register_class(BLENDERHACKATIME_OT_listener)
     bpy.app.handlers.save_post.append(on_save_post)
     bpy.app.handlers.load_post.append(on_load_post)
+    bpy.app.handlers.depsgraph_update_post.append(on_depsgraph_update)
     bpy.app.timers.register(watch, first_interval=WATCH_INTERVAL, persistent=True)
     atexit.register(shutdown)
     if not bpy.app.background:
@@ -305,7 +367,11 @@ def register():
 def unregister():
     if bpy.app.timers.is_registered(watch):
         bpy.app.timers.unregister(watch)
-    for handlers, handler in ((bpy.app.handlers.save_post, on_save_post), (bpy.app.handlers.load_post, on_load_post)):
+    for handlers, handler in (
+        (bpy.app.handlers.save_post, on_save_post),
+        (bpy.app.handlers.load_post, on_load_post),
+        (bpy.app.handlers.depsgraph_update_post, on_depsgraph_update),
+    ):
         if handler in handlers:
             handlers.remove(handler)
     atexit.unregister(shutdown)

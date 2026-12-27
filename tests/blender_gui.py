@@ -96,7 +96,8 @@ def steps():
         check("click entity", clicked.get("entity") == blend, clicked.get("entity"))
         check("click lineno is mouse x", clicked.get("lineno") == vx, f"{clicked.get('lineno')} vs {vx}")
         check("click cursorpos is flipped mouse y", clicked.get("cursorpos") == win.height - 1 - vy, f"{clicked.get('cursorpos')} vs {win.height - 1 - vy}")
-        check("click lines 0", clicked.get("lines") == 0, clicked.get("lines"))
+        check("click lines is the scene size", clicked.get("lines") == 8, clicked.get("lines"))
+        check("first click has no edits yet", clicked.get("human_line_changes") == 0, clicked.get("human_line_changes"))
         check("click category building", clicked.get("category") == "building", clicked.get("category"))
         check("click language", clicked.get("language") == "Blender", clicked.get("language"))
         check("click project", clicked.get("project") == "garden", clicked.get("project"))
@@ -232,9 +233,133 @@ def lifecycle_steps():
     check("unsaved click queued before quit", len(loaded.state.tracker.pending) == 1, str(loaded.state.tracker.pending))
 
 
+def edit_steps():
+    loaded = importlib.import_module(MODULE + ".hooks")
+    loaded.LISTENER_LIFETIME = 60.0
+    tracker = loaded.state.tracker
+    original = tracker.edited
+    edits = []
+
+    def counted():
+        edits.append(1)
+        original()
+
+    tracker.edited = counted
+    x, y = center(area_of("VIEW_3D"))
+
+    def expect(name, count):
+        check(f"edits: {name}", len(edits) == count, f"{len(edits)} instead of {count}")
+        edits.clear()
+        loaded.state.input_seen = False
+
+    def tap(key, tx=x, ty=y, **keys):
+        window().event_simulate(key, "PRESS", x=tx, y=ty, **keys)
+        window().event_simulate(key, "RELEASE", x=tx, y=ty, **keys)
+
+    def drag(distance):
+        for step in range(8):
+            simulate("MOUSEMOVE", "NOTHING", x + step * distance, y)
+            yield 0.05
+
+    def choose_cube():
+        cube = bpy.data.objects["Cube"]
+        cube.select_set(True)
+        bpy.context.view_layer.objects.active = cube
+
+    choose_cube()
+    yield 0.5
+    expect("nothing before any input", 0)
+    click(x + 250, y + 150)
+    yield 0.6
+    click(x, y)
+    yield 0.6
+    expect("selecting", 0)
+    simulate("MIDDLEMOUSE", "PRESS", x, y)
+    yield from drag(6)
+    simulate("MIDDLEMOUSE", "RELEASE", x + 42, y)
+    yield 0.4
+    expect("looking around", 0)
+
+    choose_cube()
+    yield 0.3
+    tap("G")
+    yield from drag(10)
+    tap("LEFTMOUSE", x + 70)
+    yield 0.6
+    check("the cube moved", bpy.data.objects["Cube"].location.length > 0.01, str(bpy.data.objects["Cube"].location))
+    expect("one drag", 1)
+    tap("Z", ctrl=True)
+    yield 0.6
+    expect("undo", 1)
+    choose_cube()
+    yield 0.3
+    tap("G")
+    yield 0.2
+    tap("X")
+    yield from drag(10)
+    tap("LEFTMOUSE", x + 70)
+    yield 0.6
+    expect("one drag along an axis", 1)
+
+    choose_cube()
+    yield 0.3
+    tap("TAB")
+    yield 0.6
+    check("in edit mode", bpy.context.mode == "EDIT_MESH", bpy.context.mode)
+    tap("A", alt=True)
+    yield 0.4
+    tap("A")
+    yield 0.4
+    expect("edit mode and selecting in it", 0)
+    before = loaded.scene_size()
+    tap("E")
+    yield from drag(8)
+    tap("LEFTMOUSE", x + 56)
+    yield 0.6
+    check("scene size grows in edit mode", loaded.scene_size() > before == 8, f"{before} to {loaded.scene_size()}")
+    expect("extruding", 1)
+    tap("TAB")
+    yield 0.6
+    expect("leaving edit mode", 0)
+
+    call(bpy.ops.object.mode_set, mode="SCULPT")
+    yield 0.6
+    for _ in range(2):
+        simulate("MOUSEMOVE", "NOTHING", x, y)
+        yield 0.2
+        simulate("LEFTMOUSE", "PRESS", x, y)
+        yield from drag(4)
+        simulate("LEFTMOUSE", "RELEASE", x + 28, y)
+        yield 0.5
+    expect("two sculpt strokes", 2)
+    call(bpy.ops.object.mode_set, mode="OBJECT")
+    yield 0.4
+    expect("leaving sculpt mode", 0)
+
+    size, count = loaded.scene_size(), len(bpy.data.objects)
+    choose_cube()
+    yield 0.3
+    tap("D", shift=True)
+    yield from drag(5)
+    tap("LEFTMOUSE", x + 35)
+    yield 0.6
+    check("duplicating adds to the scene size", len(bpy.data.objects) == count + 1 and loaded.scene_size() == size * 2, f"{size} to {loaded.scene_size()}")
+    expect("duplicating", 1)
+    tap("DEL")
+    yield 0.6
+    check("the copy is gone", len(bpy.data.objects) == count and loaded.scene_size() == size, f"{len(bpy.data.objects)} {loaded.scene_size()}")
+    expect("deleting", 1)
+
+    bpy.data.objects["Cube"].location.x += 1
+    yield 0.5
+    expect("a script on its own", 0)
+    tracker.edited = original
+
+
 def all_steps():
     yield from steps()
     yield from lifecycle_steps()
+    yield from edit_steps()
 
 
 gen = all_steps()

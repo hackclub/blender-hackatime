@@ -22,6 +22,7 @@ DOWNLOAD_RETRY_SECONDS = 300.0
 PROCESS_TIMEOUT_SECONDS = 600.0
 OFFLINE_EXIT_CODES = (0, 102, 112)
 AI_FLAG = "--sync-ai-disabled"
+EDITS_FLAG = "--human-line-changes"
 AI_KEY = "ai_logs_last_parsed_at"
 AI_DATE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")
 AI_WRITE_SECONDS = 30.0
@@ -417,6 +418,8 @@ class Sender:
         args = [cli, *heartbeat_args(first), "--plugin", self.plugin, *server_args(cli)]
         if not ai_start_date() and (yield from knows_flag(cli, AI_FLAG)):
             args.append(AI_FLAG)
+        if first.get("human_line_changes") is not None and (yield from knows_flag(cli, EDITS_FLAG)):
+            args += [EDITS_FLAG, str(first["human_line_changes"])]
         if not extra:
             return args, b""
         return [*args, "--extra-heartbeats"], json.dumps([extra_heartbeat(h) for h in extra]).encode() + b"\n"

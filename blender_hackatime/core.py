@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 HEARTBEAT_INTERVAL = 120.0
 DUPLICATE_WINDOW = 600.0
 MAX_PENDING = 1000
+MAX_COUNT = 2**31 - 1
 LINE_BASE = 1
 FLIP_MOUSE_Y = True
 BLEND_LANGUAGE = "Blender"
@@ -70,9 +71,13 @@ class Heartbeat:
     path: object = None
     inner: object = None
     time: float = field(default=0.0)
+    edits: object = None
 
     def key(self):
         return (self.path, self.inner)
+
+    def is_scene(self):
+        return not self.path and not self.inner
 
 
 def resolve(heartbeat, blend_path):
@@ -94,6 +99,7 @@ def resolve(heartbeat, blend_path):
         "lineno": heartbeat.lineno,
         "cursorpos": heartbeat.cursorpos,
         "lines": heartbeat.lines,
+        "human_line_changes": heartbeat.edits,
         "is_write": heartbeat.is_write,
         "is_unsaved_entity": unsaved,
         "alternate_project": project_for(blend_path) if blend_path else None,
@@ -102,9 +108,10 @@ def resolve(heartbeat, blend_path):
 
 
 class Tracker:
-    def __init__(self, sink, clock=time.time):
+    def __init__(self, sink, clock=time.time, measure=lambda: 0):
         self.sink = sink
         self.clock = clock
+        self.measure = measure
         self.reset("")
 
     def reset(self, blend_path):
@@ -115,6 +122,7 @@ class Tracker:
         self.last_sent = None
         self.last_writes = {}
         self.active_since_save = False
+        self.edits = 0
 
     def file_loaded(self, blend_path):
         self.flush_unsaved()
@@ -138,6 +146,10 @@ class Tracker:
 
     def touch(self):
         self.active_since_save = True
+
+    def edited(self):
+        self.active_since_save = True
+        self.edits = min(self.edits + 1, MAX_COUNT)
 
     def activity(self, heartbeat):
         now = self.clock()
@@ -173,6 +185,9 @@ class Tracker:
             self.sink([resolve(h, blend_path) for h in batch])
 
     def _mark(self, heartbeat, now):
+        if heartbeat.is_scene():
+            heartbeat.lines = min(self.measure(), MAX_COUNT)
+            heartbeat.edits, self.edits = self.edits, 0
         self.last_key = heartbeat.key()
         self.last_category = heartbeat.category
         self.last_sent = now
