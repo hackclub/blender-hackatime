@@ -236,8 +236,25 @@ class UploaderTest(unittest.TestCase):
         ):
             patch.start()
             self.addCleanup(patch.stop)
+        self.helper = mock.patch.object(cli, "run_helper", self.download)
+        self.helper.start()
+        self.addCleanup(mock.patch.stopall)
         self.errors = []
         self.sender = cli.Sender("test", log=self.errors.append)
+
+    def download(self, script):
+        self.assertEqual(os.path.basename(script), "cli.py")
+        yield
+        cli.download_cli()
+
+    def find(self):
+        return cli.finish(self.sender._find_or_download())
+
+    def command(self, name, heartbeat):
+        return cli.finish(self.sender._command("/x/" + name, [heartbeat]))[0]
+
+    def set_ai_start(self):
+        cli.finish(self.sender._set_ai_start("x"))
 
     def publish(self, checksum=None):
         archive = self.release / (cli.build_name() + ".zip")
@@ -260,7 +277,7 @@ class UploaderTest(unittest.TestCase):
 
     def test_downloads_hackatime_cli(self):
         self.publish()
-        path = self.sender._find_or_download()
+        path = self.find()
         self.assertEqual(os.path.basename(path), cli.build_name() + cli.exe_suffix())
         self.assertIn("hackatime-cli-", path)
         with open(path, "rb") as installed:
@@ -270,27 +287,27 @@ class UploaderTest(unittest.TestCase):
     def test_hackatime_cli_is_preferred_and_kept(self):
         self.install(cli.build_name(cli.WAKATIME))
         path = self.install(cli.build_name())
-        self.assertEqual(self.sender._find_or_download(), path)
+        self.assertEqual(self.find(), path)
         self.assertEqual(cli.find_cli(), path)
 
     def test_installed_wakatime_cli_does_not_stop_the_download(self):
         self.install(cli.build_name(cli.WAKATIME))
         self.publish()
-        self.assertIn("hackatime-cli-", self.sender._find_or_download())
+        self.assertIn("hackatime-cli-", self.find())
 
     def test_wrong_checksum_is_refused(self):
         self.publish(checksum="1" * 64)
-        self.assertIsNone(self.sender._find_or_download())
+        self.assertIsNone(self.find())
         self.assertIsNone(cli.find_cli())
         self.assertIn("not the file the release lists", self.errors[0])
 
     def test_wakatime_cli_is_the_backup_and_the_download_is_retried(self):
         backup = self.install(cli.build_name(cli.WAKATIME))
-        self.assertEqual(self.sender._find_or_download(), backup)
+        self.assertEqual(self.find(), backup)
         self.publish()
-        self.assertEqual(self.sender._find_or_download(), backup)
+        self.assertEqual(self.find(), backup)
         self.sender.download_failed_at -= cli.DOWNLOAD_RETRY_SECONDS
-        self.assertIn("hackatime-cli-", self.sender._find_or_download())
+        self.assertIn("hackatime-cli-", self.find())
 
     def test_wakatime_cli_gets_the_hackatime_address(self):
         self.assertEqual(cli.server_args("/x/wakatime-cli-linux-amd64"), ["--api-url", cli.DEFAULT_API_URL])
@@ -308,30 +325,68 @@ class UploaderTest(unittest.TestCase):
         self.assertIsNone(cli.ai_start_date())
 
     def test_ai_start_date_is_written_only_when_missing(self):
-        with mock.patch.object(cli, "write_ai_start_date") as write:
-            self.sender._set_ai_start("x")
+        with mock.patch.object(cli, "write_ai_start_date", return_value=()) as write:
+            self.set_ai_start()
             self.assertEqual(write.call_count, 1)
-            self.sender._set_ai_start("x")
+            self.set_ai_start()
             self.assertEqual(write.call_count, 1, "tried again too soon")
             self.sender.ai_tried_at = None
             for text in ("[internal]\nai_logs_last_parsed_at = 2026-01-02T03:04:05Z\n", "not a config file\n"):
                 self.internal(text)
-                self.sender._set_ai_start("x")
+                self.set_ai_start()
             os.remove(cli.internal_path())
             with mock.patch.object(time, "time", return_value=1000.0):
-                self.sender._set_ai_start("x")
+                self.set_ai_start()
             cli.write_config({"sync_ai_disabled": "true"})
-            self.sender._set_ai_start("x")
+            self.set_ai_start()
             self.assertEqual(write.call_count, 1)
 
     def test_no_ai_logs_without_a_start_date(self):
         heartbeat = core.resolve(scene(), "/tmp/rocket/ship.blend")
-        with mock.patch.object(cli.subprocess, "Popen") as run:
-            self.sender._spawn("/x/hackatime-cli-linux-amd64", [heartbeat], wait=False)
-            self.assertIn(cli.AI_FLAG, run.call_args.args[0])
-            self.internal("[internal]\nai_logs_last_parsed_at = 2026-01-02T03:04:05Z\n")
-            self.sender._spawn("/x/hackatime-cli-linux-amd64", [heartbeat], wait=False)
-            self.assertNotIn(cli.AI_FLAG, run.call_args.args[0])
+        self.assertIn(cli.AI_FLAG, self.command("hackatime-cli-linux-amd64", heartbeat))
+        self.internal("[internal]\nai_logs_last_parsed_at = 2026-01-02T03:04:05Z\n")
+        self.assertNotIn(cli.AI_FLAG, self.command("hackatime-cli-linux-amd64", heartbeat))
+
+    def test_running_a_program(self):
+        code = "import sys; sys.stdout.write(sys.stdin.read().upper()); sys.exit('oh no')"
+        done = cli.finish(cli.run([sys.executable, "-c", code], 30, b"hello"))
+        self.assertEqual((done.returncode, done.stdout, cli.last_line(done.stderr)), (1, b"HELLO", "oh no"))
+        with self.assertRaisesRegex(RuntimeError, "timed out"):
+            cli.finish(cli.run([sys.executable, "-c", "import time; time.sleep(30)"], 0.5))
+
+    def test_a_missing_python_is_reported(self):
+        self.helper.stop()
+        with mock.patch.object(sys, "executable", None):
+            self.assertIsNone(self.find())
+        self.assertIn("without its own Python", self.errors[0])
+
+    def test_heartbeats_wait_for_the_download(self):
+        with mock.patch.object(cli, "run_helper", lambda script: iter(lambda: None, "never")):
+            for _ in range(2):
+                self.sender.submit([core.resolve(scene(), "/tmp/rocket/ship.blend")])
+        self.install(cli.build_name())
+        with mock.patch.object(self.sender, "_leave") as leave:
+            self.sender.stop()
+        self.assertEqual(len(leave.call_args.args[1]), 2)
+
+    def test_a_failed_send_does_not_stop_the_next_one(self):
+        self.install(cli.build_name())
+        self.internal("[internal]\nai_logs_last_parsed_at = 2026-01-02T03:04:05Z\n")
+        ran = []
+
+        def run(args, timeout, given=None):
+            ran.append(args)
+            yield
+            return mock.Mock(returncode=1 if len(ran) == 1 else 0, stderr=b"broken")
+
+        with mock.patch.object(cli, "run", run):
+            for _ in range(2):
+                self.sender.submit([core.resolve(scene(), "/tmp/rocket/ship.blend")])
+            self.assertIn("exited with 1: broken", self.sender.last_error)
+            self.sender.poll()
+        self.assertEqual(len(ran), 2)
+        self.assertEqual(self.sender.last_error, "")
+        self.assertIsNone(self.sender.job)
 
 
 if __name__ == "__main__":

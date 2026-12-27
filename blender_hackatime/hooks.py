@@ -222,6 +222,7 @@ def poll_texts():
 def watch():
     if state.tracker is None:
         return None
+    state.sender.poll()
     try:
         state.tracker.adopt(bpy.data.filepath)
         start_listeners()

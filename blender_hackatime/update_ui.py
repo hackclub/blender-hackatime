@@ -1,6 +1,6 @@
 import bpy
 
-from . import hooks, updates
+from . import cli, hooks, updates
 
 WATCH_SECONDS = 1.0
 
@@ -16,6 +16,10 @@ def own_repo():
         if repo.module == parts[1] and repo.enabled and not repo.use_remote_url:
             return repo.module
     return None
+
+
+def fetch(url):
+    return cli.run_helper(updates.__file__, url)
 
 
 def redraw():
@@ -39,6 +43,7 @@ def watch():
     global shown
     if updater is None:
         return None
+    updater.poll()
     path = updater.take_file()
     if path:
         install(path)
@@ -100,7 +105,7 @@ def register():
     bpy.utils.register_class(BLENDERHACKATIME_OT_update)
     if bpy.app.background or own_repo() is None:
         return
-    updater = updates.Updater(hooks.read_version(), bpy.app.version)
+    updater = updates.Updater(hooks.read_version(), bpy.app.version, fetch)
     shown = updater.status()
     bpy.types.STATUSBAR_HT_header.append(draw_status_bar)
     bpy.app.timers.register(watch, first_interval=WATCH_SECONDS, persistent=True)

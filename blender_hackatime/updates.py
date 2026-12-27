@@ -3,8 +3,8 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
-import threading
 import time
 import urllib.request
 
@@ -24,7 +24,7 @@ def numbers(version):
     return tuple(int(part) for part in version.split("."))
 
 
-def fetch(url):
+def read_url(url):
     with urllib.request.urlopen(url, timeout=TIMEOUT_SECONDS) as response:
         data = response.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
@@ -44,10 +44,12 @@ def read_latest(data):
 
 
 class Updater:
-    def __init__(self, version, blender_version, clock=time.monotonic):
+    def __init__(self, version, blender_version, fetch, clock=time.monotonic):
         self.version = version
         self.blender_version = tuple(blender_version)
+        self.fetch = fetch
         self.clock = clock
+        self.job = None
         self.latest = None
         self.file = None
         self.error = ""
@@ -62,7 +64,7 @@ class Updater:
 
     def check(self):
         self.next_check = self.clock() + RETRY_SECONDS
-        latest = read_latest(fetch(f"{RELEASES_URL}/latest/download/{LATEST}"))
+        latest = read_latest((yield from self.fetch(f"{RELEASES_URL}/latest/download/{LATEST}")))
         newer = numbers(latest["version"]) > numbers(self.version)
         fits = numbers(latest["blender_version_min"]) <= self.blender_version
         self.latest = latest if newer and fits else None
@@ -76,7 +78,7 @@ class Updater:
         version = latest["version"]
         name = f"blender_hackatime-{version}.zip"
         try:
-            data = fetch(f"{RELEASES_URL}/download/v{version}/{name}")
+            data = yield from self.fetch(f"{RELEASES_URL}/download/v{version}/{name}")
             if hashlib.sha256(data).hexdigest() != latest["sha256"]:
                 raise RuntimeError("the download is not the file the release lists")
             path = os.path.join(tempfile.mkdtemp(prefix="blender-hackatime-"), name)
@@ -91,16 +93,18 @@ class Updater:
         if self.busy:
             return
         self.busy = label
+        self.job = job()
 
-        def run():
-            try:
-                job()
-            except Exception:
-                pass
-            finally:
-                self.busy = ""
-
-        threading.Thread(target=run, name="blender-hackatime-update", daemon=True).start()
+    def poll(self):
+        if self.job is None:
+            return
+        try:
+            next(self.job)
+            return
+        except Exception:
+            pass
+        self.job = None
+        self.busy = ""
 
     def take_file(self):
         path, self.file = self.file, None
@@ -109,3 +113,10 @@ class Updater:
 
 def remove_file(path):
     shutil.rmtree(os.path.dirname(path), ignore_errors=True)
+
+
+if __name__ == "__main__":
+    try:
+        sys.stdout.buffer.write(read_url(sys.argv[1]))
+    except Exception as exc:
+        sys.exit(str(exc))

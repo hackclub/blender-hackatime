@@ -3,13 +3,11 @@ import hashlib
 import json
 import os
 import platform
-import queue
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import urllib.request
 import zipfile
@@ -23,11 +21,13 @@ DEFAULT_API_URL = "https://hackatime.hackclub.com/api/hackatime/v1"
 DOWNLOAD_RETRY_SECONDS = 300.0
 PROCESS_TIMEOUT_SECONDS = 600.0
 OFFLINE_EXIT_CODES = (0, 102, 112)
-PREPARE = "prepare"
 AI_FLAG = "--sync-ai-disabled"
 AI_KEY = "ai_logs_last_parsed_at"
 AI_DATE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")
 AI_WRITE_SECONDS = 30.0
+AI_RECHECK_SECONDS = 0.1
+FLAGS_SECONDS = 10.0
+POLL_SECONDS = 0.02
 AI_RETRY_SECONDS = 600.0
 EARLIEST_CLOCK = 1796083200
 
@@ -166,26 +166,63 @@ def ai_start_date():
 
 
 def quiet_options():
-    return {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+    return {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {"start_new_session": True}
+
+
+def last_line(output):
+    lines = output.decode(errors="replace").strip().splitlines()
+    return lines[-1] if lines else ""
+
+
+def run(args, timeout, given=None):
+    with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        stdin.write(given or b"")
+        stdin.seek(0)
+        process = subprocess.Popen(args, stdin=stdin, stdout=stdout, stderr=stderr, **quiet_options())
+        end = time.monotonic() + timeout
+        while process.poll() is None:
+            if time.monotonic() >= end:
+                process.kill()
+                process.wait()
+                raise RuntimeError(f"{os.path.basename(args[0])} timed out")
+            yield
+        stdout.seek(0)
+        stderr.seek(0)
+        return subprocess.CompletedProcess(args, process.returncode, stdout.read(), stderr.read())
+
+
+def run_helper(script, *args):
+    if not sys.executable:
+        raise RuntimeError("this Blender comes without its own Python")
+    done = yield from run([sys.executable, "-I", os.path.abspath(script), *args], PROCESS_TIMEOUT_SECONDS)
+    if done.returncode:
+        raise RuntimeError(last_line(done.stderr) or f"the helper exited with {done.returncode}")
+    return done.stdout
+
+
+def finish(job):
+    while True:
+        try:
+            next(job)
+        except StopIteration as done:
+            return done.value
+        time.sleep(POLL_SECONDS)
 
 
 def write_ai_start_date(cli):
     date = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    subprocess.run(
-        [cli, "--config", internal_path(), "--config-section", "internal", "--config-write", f"{AI_KEY}={date}"],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        timeout=AI_WRITE_SECONDS, **quiet_options(),
-    )
+    args = [cli, "--config", internal_path(), "--config-section", "internal", "--config-write", f"{AI_KEY}={date}"]
+    yield from run(args, AI_WRITE_SECONDS)
 
 
-def knows_ai_flag(cli):
+def knows_flag(cli, flag):
     if not is_wakatime(cli):
         return True
     try:
-        text = subprocess.run([cli, "--help"], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, **quiet_options()).stdout
-    except (OSError, subprocess.SubprocessError):
+        shown = yield from run([cli, "--help"], FLAGS_SECONDS)
+    except (OSError, RuntimeError):
         return True
-    return AI_FLAG.encode() in text
+    return flag.encode() in shown.stdout
 
 
 def server_args(cli):
@@ -283,9 +320,9 @@ class Sender:
     def __init__(self, plugin, log=print):
         self.plugin = plugin
         self.log = log
-        self.queue = queue.Queue()
-        self.thread = None
-        self.lock = threading.Lock()
+        self.queue = []
+        self.batch = []
+        self.job = None
         self.cli = None
         self.download_failed_at = None
         self.ai_tried_at = None
@@ -293,65 +330,47 @@ class Sender:
         self.logged = None
 
     def prepare(self):
-        self._put(PREPARE)
+        if self.job is None:
+            self.job = self._work()
 
     def submit(self, heartbeats):
-        if heartbeats:
-            self._put(list(heartbeats))
+        self.queue.extend(heartbeats)
+        self.poll()
+
+    def poll(self):
+        while self.job is not None or self.queue:
+            if self.job is None:
+                self.job = self._work()
+            try:
+                next(self.job)
+                return
+            except StopIteration:
+                pass
+            except Exception as exc:
+                self._report(str(exc))
+            self.job = None
+            self.batch = []
 
     def stop(self):
-        with self.lock:
-            thread, self.thread = self.thread, None
-        leftover, _ = self._drain()
-        if thread is not None and thread.is_alive():
-            self.queue.put(None)
+        self.job = None
+        leftover = self.batch + self.queue
+        self.batch, self.queue = [], []
         if not leftover:
             return
-        cli = self.cli if self.cli and os.path.isfile(self.cli) else find_cli()
-        if not cli:
-            return
         try:
-            self._spawn(cli, leftover, wait=False)
+            cli = find_cli()
+            if cli:
+                self._leave(cli, leftover)
         except Exception as exc:
             self._report(str(exc))
 
-    def _put(self, item):
-        with self.lock:
-            if self.thread is None or not self.thread.is_alive():
-                self.thread = threading.Thread(target=self._run, name="blender-hackatime", daemon=True)
-                self.thread.start()
-            self.queue.put(item)
-
-    def _drain(self):
-        batch = []
-        while True:
-            try:
-                item = self.queue.get_nowait()
-            except queue.Empty:
-                return batch, False
-            if item is None:
-                return batch, True
-            if isinstance(item, list):
-                batch.extend(item)
-
-    def _run(self):
-        while True:
-            item = self.queue.get()
-            if item is None:
-                return
-            batch = item if isinstance(item, list) else []
-            more, stopped = self._drain()
-            batch.extend(more)
-            try:
-                cli = self._find_or_download()
-                if cli:
-                    self._set_ai_start(cli)
-                if cli and batch:
-                    self._spawn(cli, batch, wait=True)
-            except Exception as exc:
-                self._report(str(exc))
-            if stopped:
-                return
+    def _work(self):
+        self.batch, self.queue = self.queue, []
+        cli = yield from self._find_or_download()
+        if cli:
+            yield from self._set_ai_start(cli)
+        if cli and self.batch:
+            yield from self._send(cli)
 
     def _report(self, message):
         self.last_error = message
@@ -366,8 +385,11 @@ class Sender:
         now = time.monotonic()
         if self.download_failed_at is None or now - self.download_failed_at >= DOWNLOAD_RETRY_SECONDS:
             try:
-                self.cli = download_cli()
-                return self.cli
+                yield from run_helper(__file__)
+                self.cli = find_hackatime()
+                if self.cli:
+                    return self.cli
+                raise RuntimeError("the downloaded file is missing")
             except Exception as exc:
                 self.download_failed_at = now
                 self._report(f"could not download {HACKATIME}: {exc}")
@@ -380,42 +402,44 @@ class Sender:
         now = time.monotonic()
         if self.ai_tried_at is not None and now - self.ai_tried_at < AI_RETRY_SECONDS:
             return
-        time.sleep(0.1)
+        while time.monotonic() - now < AI_RECHECK_SECONDS:
+            yield
         if ai_start_date() != "":
             return
         self.ai_tried_at = now
         try:
-            write_ai_start_date(cli)
-        except (OSError, subprocess.SubprocessError) as exc:
+            yield from write_ai_start_date(cli)
+        except (OSError, RuntimeError) as exc:
             self._report(f"could not record a start date for AI chat logs: {exc}")
 
-    def _spawn(self, cli, batch, wait):
+    def _command(self, cli, batch):
         first, extra = batch[0], batch[1:]
         args = [cli, *heartbeat_args(first), "--plugin", self.plugin, *server_args(cli)]
-        if not ai_start_date() and knows_ai_flag(cli):
+        if not ai_start_date() and (yield from knows_flag(cli, AI_FLAG)):
             args.append(AI_FLAG)
-        if extra:
-            args.append("--extra-heartbeats")
-        options = {"stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE if wait else subprocess.DEVNULL, **quiet_options()}
-        if sys.platform != "win32" and not wait:
-            options["start_new_session"] = True
-        if extra:
-            with tempfile.TemporaryFile() as stdin:
-                stdin.write(json.dumps([extra_heartbeat(h) for h in extra]).encode() + b"\n")
-                stdin.seek(0)
-                process = subprocess.Popen(args, stdin=stdin, **options)
-        else:
-            process = subprocess.Popen(args, stdin=subprocess.DEVNULL, **options)
-        if not wait:
-            return
-        try:
-            _, stderr = process.communicate(timeout=PROCESS_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.communicate()
-            raise RuntimeError(f"{os.path.basename(cli)} timed out")
-        if process.returncode not in OFFLINE_EXIT_CODES:
-            message = stderr.decode(errors="replace").strip().splitlines()
-            raise RuntimeError(f"{os.path.basename(cli)} exited with {process.returncode}: {message[-1] if message else ''}")
+        if not extra:
+            return args, b""
+        return [*args, "--extra-heartbeats"], json.dumps([extra_heartbeat(h) for h in extra]).encode() + b"\n"
+
+    def _send(self, cli):
+        args, given = yield from self._command(cli, self.batch)
+        self.batch = []
+        done = yield from run(args, PROCESS_TIMEOUT_SECONDS, given)
+        if done.returncode not in OFFLINE_EXIT_CODES:
+            raise RuntimeError(f"{os.path.basename(cli)} exited with {done.returncode}: {last_line(done.stderr)}")
         self.last_error = ""
         self.logged = None
+
+    def _leave(self, cli, batch):
+        args, given = finish(self._command(cli, batch))
+        with tempfile.TemporaryFile() as stdin:
+            stdin.write(given)
+            stdin.seek(0)
+            subprocess.Popen(args, stdin=stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **quiet_options())
+
+
+if __name__ == "__main__":
+    try:
+        download_cli()
+    except Exception as exc:
+        sys.exit(str(exc))

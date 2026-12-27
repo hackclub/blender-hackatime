@@ -52,6 +52,7 @@ class SenderTest(unittest.TestCase):
         end = time.time() + timeout
         entries = []
         while time.time() < end:
+            self.sender.poll()
             if os.path.exists(self.log):
                 with open(self.log, encoding="utf-8") as log:
                     entries = [json.loads(line)["heartbeat"] for line in log if line.strip()]
@@ -83,7 +84,7 @@ class SenderTest(unittest.TestCase):
 
     def test_stop_sends_what_is_left(self):
         now = time.time()
-        self.sender.queue.put([self.heartbeat(8, "", now - 5), self.heartbeat(9, "", now - 4)])
+        self.sender.queue += [self.heartbeat(8, "", now - 5), self.heartbeat(9, "", now - 4)]
         self.sender.stop()
         entries = self.received(2)
         self.assertEqual(self.errors, [])
@@ -128,6 +129,7 @@ class SenderTest(unittest.TestCase):
         self.sender.prepare()
         end = time.time() + 30
         while not cli.ai_start_date() and time.time() < end:
+            self.sender.poll()
             time.sleep(0.1)
         self.assertTrue(cli.ai_start_date())
         time.sleep(1.5)

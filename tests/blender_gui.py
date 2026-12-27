@@ -3,6 +3,7 @@ import importlib
 import json
 import os
 import sys
+import threading
 import time
 import traceback
 
@@ -220,6 +221,7 @@ def lifecycle_steps():
     click(vx + 3, vy + 3)
     yield from wait_count(count + 1)
     check("heartbeat after re-enable", len(received()) == count + 1, str(len(received())))
+    check("no background threads", threading.active_count() == 1, str(threading.enumerate()))
 
     call(bpy.ops.wm.read_homefile)
     yield 2.0

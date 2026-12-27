@@ -32,6 +32,7 @@ def received():
 def wait_for(count, timeout=60):
     end = time.time() + timeout
     while time.time() < end:
+        hooks.state.sender.poll()
         entries = received()
         if len(entries) >= count:
             time.sleep(1)
