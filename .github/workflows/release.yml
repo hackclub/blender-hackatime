@@ -39,6 +39,7 @@ jobs:
       - name: Build the extension
         run: |
           mkdir -p dist
+          cp LICENSE blender_hackatime/
           "$BLENDER" --command extension validate blender_hackatime
           "$BLENDER" --command extension build --source-dir blender_hackatime --output-dir dist
           python3 .github/latest.py dist
