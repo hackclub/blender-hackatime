@@ -52,6 +52,7 @@ class State:
         self.text_under_pointer = None
         self.text_dirty = {}
         self.text_files = {}
+        self.text_looks = {}
         self.input_seen = False
         self.mode = None
         self.object_count = 0
@@ -251,6 +252,10 @@ def poll_texts():
         seen.add(key)
         dirty = text.is_dirty
         was_dirty = state.text_dirty.get(key)
+        looks = (dirty, text.filepath, text.is_in_memory, bpy.data.filepath)
+        if state.text_looks.get(key) == looks:
+            continue
+        state.text_looks[key] = looks
         path = text_file(text)
         moved = state.text_files.get(key) not in (None, path)
         state.text_dirty[key] = dirty
@@ -260,6 +265,7 @@ def poll_texts():
     for key in set(state.text_dirty) - seen:
         state.text_dirty.pop(key, None)
         state.text_files.pop(key, None)
+        state.text_looks.pop(key, None)
 
 
 def watch():
@@ -319,6 +325,7 @@ def on_load_post(*args):
     state.input_seen = False
     state.text_dirty.clear()
     state.text_files.clear()
+    state.text_looks.clear()
     state.tracker.file_loaded(bpy.data.filepath)
 
 
