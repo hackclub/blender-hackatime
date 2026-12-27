@@ -8,7 +8,7 @@ import tempfile
 import time
 import urllib.request
 
-RELEASES_URL = "https://github.com/wally-hc/blender-hackatime/releases"
+RELEASES_URL = "https://github.com/hackclub/blender-hackatime/releases"
 LATEST = "latest.json"
 CHECK_SECONDS = 86400.0
 RETRY_SECONDS = 3600.0

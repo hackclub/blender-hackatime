@@ -6,7 +6,7 @@ name = "Blender Hackatime"
 tagline = "Detailed Hackatime heartbeats with cursor and mouse positions"
 maintainer = "Hack Club"
 type = "add-on"
-website = "https://github.com/wally-hc/blender-hackatime"
+website = "https://github.com/hackclub/blender-hackatime"
 tags = ["System"]
 
 blender_version_min = "4.2.0"
