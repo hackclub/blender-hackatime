@@ -453,6 +453,18 @@ class UploaderTest(unittest.TestCase):
             self.sender.stop()
         self.assertEqual(len(leave.call_args.args[1]), 2)
 
+    def test_settings_in_any_encoding(self):
+        text = "[settings]\r\napi_key = old\r\nproxy = caf\u00e9\r\n"
+        for encoding in ("utf-8", "utf-8-sig", "cp1252", "utf-16"):
+            with self.subTest(encoding):
+                pathlib.Path(cli.config_path()).write_bytes(text.encode(encoding))
+                self.assertEqual(cli.read_config()["api_key"], "old")
+                cli.write_config({"api_key": "new"})
+                self.assertEqual(cli.read_config()["api_key"], "new")
+                saved = pathlib.Path(cli.config_path()).read_bytes()
+                kept = "caf\u00e9".encode("cp1252" if encoding == "cp1252" else "utf-8")
+                self.assertEqual(saved, b"[settings]\napi_key = new\nproxy = " + kept + b"\n")
+
     def test_a_failed_send_does_not_stop_the_next_one(self):
         self.install(cli.build_name())
         self.internal("[internal]\nai_logs_last_parsed_at = 2026-01-02T03:04:05Z\n")

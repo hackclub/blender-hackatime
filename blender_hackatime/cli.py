@@ -1,3 +1,4 @@
+import codecs
 import configparser
 import hashlib
 import json
@@ -138,10 +139,18 @@ def download_cli():
     return target
 
 
+def config_text():
+    with open(config_path(), "rb") as existing:
+        data = existing.read()
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16", "replace")
+    return data.decode("utf-8-sig", "surrogateescape")
+
+
 def read_config():
     parser = configparser.ConfigParser(interpolation=None, strict=False)
     try:
-        parser.read(config_path(), encoding="utf-8")
+        parser.read_string(config_text())
     except (OSError, configparser.Error):
         return {}
     if not parser.has_section("settings"):
@@ -270,15 +279,14 @@ def update_settings(text, values):
 def write_config(values):
     path = config_path()
     try:
-        with open(path, encoding="utf-8") as existing:
-            text = existing.read()
+        text = config_text()
     except FileNotFoundError:
         text = ""
     updated = update_settings(text, values)
     directory = os.path.dirname(path) or "."
     handle, temporary = tempfile.mkstemp(dir=directory, prefix=".wakatime.cfg.")
     try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as out:
+        with os.fdopen(handle, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as out:
             out.write(updated)
         try:
             os.chmod(temporary, 0o600)
