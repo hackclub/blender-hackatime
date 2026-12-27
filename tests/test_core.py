@@ -465,6 +465,29 @@ class UploaderTest(unittest.TestCase):
                 kept = "caf\u00e9".encode("cp1252" if encoding == "cp1252" else "utf-8")
                 self.assertEqual(saved, b"[settings]\napi_key = new\nproxy = " + kept + b"\n")
 
+    def internal_date(self):
+        self.internal("[internal]\nai_logs_last_parsed_at = 2026-01-02T03:04:05Z\n")
+
+    def submit_one(self):
+        self.sender.submit([core.resolve(scene(), "/tmp/rocket/ship.blend")])
+
+    def finish_sending(self):
+        while self.sender.job is not None:
+            self.sender.poll()
+
+    def test_a_wrong_key_is_named(self):
+        self.internal_date()
+        self.install(cli.build_name())
+
+        def run(args, timeout, given=None, started=None):
+            yield
+            return mock.Mock(returncode=104, stderr=b"")
+
+        with mock.patch.object(cli, "run", run):
+            self.submit_one()
+            self.finish_sending()
+        self.assertIn("your API key is missing or wrong", self.sender.last_error)
+
     def test_a_failed_send_does_not_stop_the_next_one(self):
         self.install(cli.build_name())
         self.internal("[internal]\nai_logs_last_parsed_at = 2026-01-02T03:04:05Z\n")

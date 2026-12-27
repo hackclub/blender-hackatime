@@ -22,6 +22,10 @@ DEFAULT_API_URL = "https://hackatime.hackclub.com/api/hackatime/v1"
 DOWNLOAD_RETRY_SECONDS = 300.0
 PROCESS_TIMEOUT_SECONDS = 600.0
 OFFLINE_EXIT_CODES = (0, 102, 112)
+EXIT_REASONS = {
+    103: "your .wakatime.cfg cannot be read",
+    104: "your API key is missing or wrong, set it again",
+}
 AI_FLAG = "--sync-ai-disabled"
 EDITS_FLAG = "--human-line-changes"
 AI_KEY = "ai_logs_last_parsed_at"
@@ -437,7 +441,8 @@ class Sender:
         self.batch = []
         done = yield from run(args, PROCESS_TIMEOUT_SECONDS, given)
         if done.returncode not in OFFLINE_EXIT_CODES:
-            raise RuntimeError(f"{os.path.basename(cli)} exited with {done.returncode}: {last_line(done.stderr)}")
+            reason = EXIT_REASONS.get(done.returncode) or last_line(done.stderr) or "see wakatime.log"
+            raise RuntimeError(f"{os.path.basename(cli)} exited with {done.returncode}: {reason}")
         self.last_error = ""
         self.logged = None
 
