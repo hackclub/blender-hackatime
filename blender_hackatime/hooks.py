@@ -11,7 +11,10 @@ from bpy.app.handlers import persistent
 from . import cli, core
 
 LISTENER_LIFETIME = 60.0
+LISTENER_CHECK = 0.25
+LISTENER_GRACE = 5.0
 WATCH_INTERVAL = 0.25
+REST_INTERVAL = 0.05
 
 MOVE_EVENTS = {"MOUSEMOVE", "INBETWEEN_MOUSEMOVE"}
 CLICK_EVENTS = {"LEFTMOUSE", "MIDDLEMOUSE", "RIGHTMOUSE"}
@@ -46,6 +49,8 @@ class State:
         self.tracker = None
         self.generation = 0
         self.listeners = set()
+        self.listen_until = 0.0
+        self.rested = True
         self.timers = {}
         self.logged = None
         self.scene_pointer = None
@@ -205,9 +210,8 @@ class BLENDERHACKATIME_OT_listener(bpy.types.Operator):
             return {"CANCELLED"}
         self.window_key = window.as_pointer()
         self.generation = state.generation
-        self.started = time.monotonic()
         if self.window_key not in state.timers:
-            state.timers[self.window_key] = context.window_manager.event_timer_add(LISTENER_LIFETIME, window=window)
+            state.timers[self.window_key] = context.window_manager.event_timer_add(LISTENER_CHECK, window=window)
         context.window_manager.modal_handler_add(self)
         state.listeners.add(self.window_key)
         return {"RUNNING_MODAL"}
@@ -225,9 +229,24 @@ class BLENDERHACKATIME_OT_listener(bpy.types.Operator):
                 handle_event(context.window, event)
         except Exception as exc:
             report(str(exc))
-        if time.monotonic() - self.started >= LISTENER_LIFETIME:
+        if time.monotonic() >= state.listen_until:
             return self.finish(context)
         return {"PASS_THROUGH"}
+
+
+def may_listen():
+    late = time.monotonic() - state.listen_until
+    if late < 0:
+        return True
+    if state.listeners:
+        if late < LISTENER_GRACE:
+            return False
+    elif not state.rested:
+        state.rested = True
+        return False
+    state.rested = False
+    state.listen_until = time.monotonic() + LISTENER_LIFETIME
+    return True
 
 
 def start_listeners():
@@ -235,6 +254,8 @@ def start_listeners():
     state.listeners &= set(windows)
     for key in set(state.timers) - set(windows):
         del state.timers[key]
+    if not may_listen():
+        return
     for key, window in windows.items():
         if key in state.listeners:
             continue
@@ -278,7 +299,7 @@ def watch():
         poll_texts()
     except Exception as exc:
         report(str(exc))
-    return WATCH_INTERVAL
+    return WATCH_INTERVAL if time.monotonic() < state.listen_until else REST_INTERVAL
 
 
 def same_file(a, b):

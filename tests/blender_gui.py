@@ -166,6 +166,7 @@ def steps():
 
     if LIFETIME < 1000:
         hooks.LISTENER_LIFETIME = LIFETIME
+        hooks.state.listen_until = 0.0
         starts = []
         original = hooks.start_listeners
 
@@ -189,7 +190,9 @@ def steps():
         prefs.use_auto_save_temporary_files = True
         prefs.auto_save_time = 1
         call(bpy.ops.wm.save_mainfile)
-        yield 1.0
+        call(bpy.ops.wm.window_new)
+        yield 2.0
+        check("every window listens", len(hooks.state.listeners) == len(bpy.context.window_manager.windows) == 2 or LIFETIME < 1000, str(hooks.state.listeners))
         started = time.time()
         bases = {os.path.dirname(bpy.app.tempdir.rstrip("/\\")), "/tmp", prefs.temporary_directory or "/tmp"}
         name = os.path.splitext(os.path.basename(bpy.data.filepath))[0] + "_*autosave.blend"
@@ -204,6 +207,10 @@ def steps():
         facts["autosave"] = found
         print(f"AUTOSAVE {found}", flush=True)
         check("autosave ran" if LIFETIME < 1000 else "autosave blocked without restarts", bool(found) == (LIFETIME < 1000), str(found))
+        second = bpy.context.window_manager.windows[-1]
+        with bpy.context.temp_override(window=second, screen=second.screen):
+            bpy.ops.wm.window_close()
+        yield 1.0
 
 
 def lifecycle_steps():
@@ -225,8 +232,10 @@ def lifecycle_steps():
     check("no background threads", threading.active_count() == 1, str(threading.enumerate()))
 
     call(bpy.ops.wm.read_homefile)
-    yield 2.0
     loaded = importlib.import_module(MODULE + ".hooks")
+    loaded.LISTENER_LIFETIME = 60.0
+    loaded.state.listen_until = 0.0
+    yield 2.0
     qx, qy = center(area_of("VIEW_3D"))
     click(qx, qy)
     yield 1.0
