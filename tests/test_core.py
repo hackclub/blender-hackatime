@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import pathlib
 import shutil
@@ -453,18 +454,6 @@ class UploaderTest(unittest.TestCase):
             self.sender.stop()
         self.assertEqual(len(leave.call_args.args[1]), 2)
 
-    def test_settings_in_any_encoding(self):
-        text = "[settings]\r\napi_key = old\r\nproxy = caf\u00e9\r\n"
-        for encoding in ("utf-8", "utf-8-sig", "cp1252", "utf-16"):
-            with self.subTest(encoding):
-                pathlib.Path(cli.config_path()).write_bytes(text.encode(encoding))
-                self.assertEqual(cli.read_config()["api_key"], "old")
-                cli.write_config({"api_key": "new"})
-                self.assertEqual(cli.read_config()["api_key"], "new")
-                saved = pathlib.Path(cli.config_path()).read_bytes()
-                kept = "caf\u00e9".encode("cp1252" if encoding == "cp1252" else "utf-8")
-                self.assertEqual(saved, b"[settings]\napi_key = new\nproxy = " + kept + b"\n")
-
     def internal_date(self):
         self.internal("[internal]\nai_logs_last_parsed_at = 2026-01-02T03:04:05Z\n")
 
@@ -474,6 +463,73 @@ class UploaderTest(unittest.TestCase):
     def finish_sending(self):
         while self.sender.job is not None:
             self.sender.poll()
+
+    def sent(self, args, given):
+        return 1 + len(json.loads(given or b"[]"))
+
+    def test_heartbeats_are_kept_until_there_is_an_uploader(self):
+        self.internal_date()
+        for _ in range(2):
+            self.submit_one()
+            self.finish_sending()
+        self.assertEqual(len(self.sender.queue), 2)
+        self.install(cli.build_name())
+        self.sender.poll()
+        self.assertIsNone(self.sender.job)
+        ran = []
+
+        def run(args, timeout, given=None, started=None):
+            started()
+            ran.append(self.sent(args, given))
+            yield
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(cli, "run", run):
+            self.sender.retry_at -= cli.SEND_RETRY_SECONDS
+            self.sender.poll()
+            self.finish_sending()
+        self.assertEqual(ran, [2])
+        self.assertEqual(self.sender.queue, [])
+        self.assertEqual(self.sender.last_error, "")
+
+    def test_heartbeats_are_kept_when_the_uploader_cannot_start(self):
+        self.internal_date()
+        self.install(cli.build_name())
+        with mock.patch.object(cli.subprocess, "Popen", side_effect=PermissionError("blocked")):
+            self.submit_one()
+            self.finish_sending()
+        self.assertEqual(len(self.sender.queue), 1)
+        self.assertIn("blocked", self.sender.last_error)
+
+    def test_only_the_newest_heartbeats_are_kept(self):
+        self.sender.batch = [{"entity": str(n)} for n in range(cli.MAX_WAITING)]
+        self.sender.queue = [{"entity": "newest"}]
+        self.sender._keep()
+        self.assertEqual(len(self.sender.queue), cli.MAX_WAITING)
+        self.assertEqual((self.sender.queue[0]["entity"], self.sender.queue[-1]["entity"]), ("1", "newest"))
+
+    def test_heartbeats_without_an_uploader_survive_quitting(self):
+        with mock.patch.object(cli, "run_helper", lambda script: iter(lambda: None, "never")):
+            self.submit_one()
+            self.sender.stop()
+        self.assertTrue(os.path.exists(cli.waiting_path()))
+        again = cli.Sender("test", log=self.errors.append)
+        again.prepare()
+        self.assertEqual([h["entity"] for h in again.queue], ["/tmp/rocket/ship.blend"])
+        self.assertEqual(os.listdir(cli.resource_dir()), [])
+        self.assertEqual(cli.take_waiting(), [])
+
+    def test_two_blenders_quitting_keep_both_queues(self):
+        cli.save_waiting([{"entity": "a"}])
+        cli.save_waiting([{"entity": "b"}])
+        self.assertEqual([h["entity"] for h in cli.take_waiting()], ["a", "b"])
+
+    def test_a_damaged_waiting_file_is_ignored(self):
+        os.makedirs(cli.resource_dir())
+        for text in ("{", "5", '["x"]'):
+            with open(cli.waiting_path(), "w", encoding="utf-8") as out:
+                out.write(text)
+            self.assertEqual(cli.take_waiting(), [])
 
     def test_a_wrong_key_is_named(self):
         self.internal_date()
@@ -488,12 +544,24 @@ class UploaderTest(unittest.TestCase):
             self.finish_sending()
         self.assertIn("your API key is missing or wrong", self.sender.last_error)
 
+    def test_settings_in_any_encoding(self):
+        text = "[settings]\r\napi_key = old\r\nproxy = caf\u00e9\r\n"
+        for encoding in ("utf-8", "utf-8-sig", "cp1252", "utf-16"):
+            with self.subTest(encoding):
+                pathlib.Path(cli.config_path()).write_bytes(text.encode(encoding))
+                self.assertEqual(cli.read_config()["api_key"], "old")
+                cli.write_config({"api_key": "new"})
+                self.assertEqual(cli.read_config()["api_key"], "new")
+                saved = pathlib.Path(cli.config_path()).read_bytes()
+                kept = "caf\u00e9".encode("cp1252" if encoding == "cp1252" else "utf-8")
+                self.assertEqual(saved, b"[settings]\napi_key = new\nproxy = " + kept + b"\n")
+
     def test_a_failed_send_does_not_stop_the_next_one(self):
         self.install(cli.build_name())
         self.internal("[internal]\nai_logs_last_parsed_at = 2026-01-02T03:04:05Z\n")
         ran = []
 
-        def run(args, timeout, given=None):
+        def run(args, timeout, given=None, started=None):
             ran.append(args)
             yield
             return mock.Mock(returncode=1 if len(ran) == 1 else 0, stderr=b"broken")

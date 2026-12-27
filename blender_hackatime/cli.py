@@ -26,6 +26,9 @@ EXIT_REASONS = {
     103: "your .wakatime.cfg cannot be read",
     104: "your API key is missing or wrong, set it again",
 }
+SEND_RETRY_SECONDS = 60.0
+MAX_WAITING = 1000
+WAITING_FILE = "blender-hackatime-waiting.json"
 AI_FLAG = "--sync-ai-disabled"
 EDITS_FLAG = "--human-line-changes"
 AI_KEY = "ai_logs_last_parsed_at"
@@ -188,11 +191,13 @@ def last_line(output):
     return lines[-1] if lines else ""
 
 
-def run(args, timeout, given=None):
+def run(args, timeout, given=None, started=None):
     with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         stdin.write(given or b"")
         stdin.seek(0)
         process = subprocess.Popen(args, stdin=stdin, stdout=stdout, stderr=stderr, **quiet_options())
+        if started:
+            started()
         end = time.monotonic() + timeout
         while process.poll() is None:
             if time.monotonic() >= end:
@@ -329,6 +334,38 @@ def extra_heartbeat(heartbeat):
     return {key: value for key, value in heartbeat.items() if value is not None}
 
 
+def waiting_path():
+    return os.path.join(resource_dir(), WAITING_FILE)
+
+
+def save_waiting(heartbeats):
+    os.makedirs(resource_dir(), exist_ok=True)
+    heartbeats = take_waiting() + heartbeats
+    handle, temporary = tempfile.mkstemp(dir=resource_dir(), prefix=WAITING_FILE + ".")
+    with os.fdopen(handle, "w", encoding="utf-8") as out:
+        json.dump(heartbeats[-MAX_WAITING:], out)
+    os.replace(temporary, waiting_path())
+
+
+def take_waiting():
+    claimed = f"{waiting_path()}.{os.getpid()}"
+    try:
+        os.replace(waiting_path(), claimed)
+    except OSError:
+        return []
+    try:
+        with open(claimed, encoding="utf-8") as saved:
+            heartbeats = json.load(saved)
+        return [h for h in heartbeats if isinstance(h, dict) and "entity" in h]
+    except (OSError, ValueError, TypeError):
+        return []
+    finally:
+        try:
+            os.remove(claimed)
+        except OSError:
+            pass
+
+
 class Sender:
     def __init__(self, plugin, log=print):
         self.plugin = plugin
@@ -338,11 +375,13 @@ class Sender:
         self.job = None
         self.cli = None
         self.download_failed_at = None
+        self.retry_at = None
         self.ai_tried_at = None
         self.last_error = ""
         self.logged = None
 
     def prepare(self):
+        self.queue = take_waiting() + self.queue
         if self.job is None:
             self.job = self._work()
 
@@ -353,16 +392,31 @@ class Sender:
     def poll(self):
         while self.job is not None or self.queue:
             if self.job is None:
+                if self.retry_at is not None and time.monotonic() < self.retry_at:
+                    return
                 self.job = self._work()
             try:
                 next(self.job)
                 return
             except StopIteration:
                 pass
+            except OSError as exc:
+                self._keep()
+                self._report(str(exc))
             except Exception as exc:
                 self._report(str(exc))
             self.job = None
             self.batch = []
+
+    def _keep(self):
+        if self.batch:
+            self.queue = (self.batch + self.queue)[-MAX_WAITING:]
+            self.batch = []
+            self.retry_at = time.monotonic() + SEND_RETRY_SECONDS
+
+    def _started(self):
+        self.batch = []
+        self.retry_at = None
 
     def stop(self):
         self.job = None
@@ -374,6 +428,11 @@ class Sender:
             cli = find_cli()
             if cli:
                 self._leave(cli, leftover)
+                return
+        except Exception as exc:
+            self._report(str(exc))
+        try:
+            save_waiting(leftover)
         except Exception as exc:
             self._report(str(exc))
 
@@ -382,7 +441,9 @@ class Sender:
         cli = yield from self._find_or_download()
         if cli:
             yield from self._set_ai_start(cli)
-        if cli and self.batch:
+        if not cli:
+            self._keep()
+        elif self.batch:
             yield from self._send(cli)
 
     def _report(self, message):
@@ -438,8 +499,7 @@ class Sender:
 
     def _send(self, cli):
         args, given = yield from self._command(cli, self.batch)
-        self.batch = []
-        done = yield from run(args, PROCESS_TIMEOUT_SECONDS, given)
+        done = yield from run(args, PROCESS_TIMEOUT_SECONDS, given, self._started)
         if done.returncode not in OFFLINE_EXIT_CODES:
             reason = EXIT_REASONS.get(done.returncode) or last_line(done.stderr) or "see wakatime.log"
             raise RuntimeError(f"{os.path.basename(cli)} exited with {done.returncode}: {reason}")
