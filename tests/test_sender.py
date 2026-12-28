@@ -137,6 +137,7 @@ class SenderTest(unittest.TestCase):
     def test_sends_ai_chats_from_the_install_on_only(self):
         self.ai_chat("before", timedelta(days=200))
         self.sender.prepare()
+        self.sender.next_update = None
         end = time.time() + 30
         while not cli.ai_start_date() and time.time() < end:
             self.sender.poll()
@@ -154,6 +155,7 @@ class SenderTest(unittest.TestCase):
 
     def test_edits_next_to_an_ai_chat_stay_blender_time(self):
         self.sender.prepare()
+        self.sender.next_update = None
         end = time.time() + 30
         while not cli.ai_start_date() and time.time() < end:
             self.sender.poll()

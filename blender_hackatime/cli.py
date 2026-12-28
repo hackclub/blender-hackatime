@@ -1,5 +1,6 @@
 import codecs
 import configparser
+import glob
 import hashlib
 import json
 import os
@@ -20,6 +21,14 @@ WAKATIME = "wakatime-cli"
 FALLBACK_PATHS = ("/opt/wakatime/wakatime-cli-linux-amd64",)
 DEFAULT_API_URL = "https://hackatime.hackclub.com/api/hackatime/v1"
 DOWNLOAD_RETRY_SECONDS = 300.0
+UPDATE_SECONDS = 14400.0
+UPDATE_RETRY_SECONDS = 3600.0
+UPDATE = "update"
+INSTALLED_FILE = "blender-hackatime-installed.json"
+LOCAL_BUILD = b"<local-build>"
+VERSION_SECONDS = 10.0
+PLACE_TRIES = 20
+PLACE_SECONDS = 0.1
 PROCESS_TIMEOUT_SECONDS = 600.0
 OFFLINE_EXIT_CODES = (0, 102, 112)
 EXIT_REASONS = {
@@ -124,27 +133,94 @@ def listed_checksum(text, name):
     raise RuntimeError(f"the release does not list {name}")
 
 
-def download_cli():
+def file_checksum(path):
+    with open(path, "rb") as data:
+        return hashlib.file_digest(data, "sha256").hexdigest()
+
+
+def write_json(name, value):
+    handle, temporary = tempfile.mkstemp(dir=resource_dir(), prefix=name + ".")
+    with os.fdopen(handle, "w", encoding="utf-8") as out:
+        json.dump(value, out)
+    os.replace(temporary, os.path.join(resource_dir(), name))
+
+
+def is_installed(target, wanted):
+    try:
+        with open(os.path.join(resource_dir(), INSTALLED_FILE), encoding="utf-8") as saved:
+            return json.load(saved) == {"zip": wanted, "program": file_checksum(target)}
+    except (OSError, ValueError):
+        return False
+
+
+def is_own_build(target):
+    if os.path.islink(target):
+        return True
+    try:
+        shown = subprocess.run([target, "--version"], capture_output=True, timeout=VERSION_SECONDS, **quiet_options())
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return LOCAL_BUILD in shown.stdout
+
+
+def remove_old(target):
+    for path in glob.glob(glob.escape(target) + ".*.old"):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def swap(source, target, old):
+    try:
+        os.replace(source, target)
+        return
+    except PermissionError:
+        os.replace(target, old)
+    try:
+        os.replace(source, target)
+    except OSError:
+        os.replace(old, target)
+        raise
+
+
+def put_in_place(source, target):
+    old = f"{target}.{os.getpid()}.old"
+    for tries_left in reversed(range(PLACE_TRIES)):
+        try:
+            swap(source, target, old)
+            return
+        except OSError:
+            if not tries_left:
+                raise
+            time.sleep(PLACE_SECONDS)
+
+
+def download_cli(update=False):
     member = build_name() + exe_suffix()
     name = build_name() + ".zip"
     target_dir = resource_dir()
+    target = os.path.join(target_dir, member)
     os.makedirs(target_dir, exist_ok=True)
+    remove_old(target)
     with tempfile.TemporaryDirectory(dir=target_dir) as tmp:
         archive = os.path.join(tmp, name)
         checksums = os.path.join(tmp, CHECKSUMS)
         fetch(CHECKSUMS, checksums)
-        fetch(name, archive)
         with open(checksums, encoding="utf-8") as listed:
             wanted = listed_checksum(listed.read(), name)
-        with open(archive, "rb") as downloaded:
-            if hashlib.sha256(downloaded.read()).hexdigest() != wanted:
-                raise RuntimeError("the download is not the file the release lists")
+        if update and (is_installed(target, wanted) or is_own_build(target)):
+            return target
+        fetch(name, archive)
+        if file_checksum(archive) != wanted:
+            raise RuntimeError("the download is not the file the release lists")
         with zipfile.ZipFile(archive) as zf:
             zf.extract(member, tmp)
         source = os.path.join(tmp, member)
         os.chmod(source, os.stat(source).st_mode | 0o755)
-        target = os.path.join(target_dir, member)
-        os.replace(source, target)
+        program = file_checksum(source)
+        put_in_place(source, target)
+        write_json(INSTALLED_FILE, {"zip": wanted, "program": program})
     return target
 
 
@@ -343,10 +419,7 @@ def waiting_path():
 def save_waiting(heartbeats):
     os.makedirs(resource_dir(), exist_ok=True)
     heartbeats = take_waiting() + heartbeats
-    handle, temporary = tempfile.mkstemp(dir=resource_dir(), prefix=WAITING_FILE + ".")
-    with os.fdopen(handle, "w", encoding="utf-8") as out:
-        json.dump(heartbeats[-MAX_WAITING:], out)
-    os.replace(temporary, waiting_path())
+    write_json(WAITING_FILE, heartbeats[-MAX_WAITING:])
 
 
 def take_waiting():
@@ -381,8 +454,12 @@ class Sender:
         self.ai_tried_at = None
         self.last_error = ""
         self.logged = None
+        self.updating = None
+        self.next_update = None
+        self.update_problem = None
 
     def prepare(self):
+        self.next_update = time.monotonic()
         self.queue = take_waiting() + self.queue
         if self.job is None:
             self.job = self._work()
@@ -392,6 +469,7 @@ class Sender:
         self.poll()
 
     def poll(self):
+        self._poll_update()
         while self.job is not None or self.queue:
             if self.job is None:
                 if self.retry_at is not None and time.monotonic() < self.retry_at:
@@ -410,6 +488,29 @@ class Sender:
             self.job = None
             self.batch = []
 
+    def _poll_update(self):
+        if self.updating is None:
+            waiting = self.next_update is None or time.monotonic() < self.next_update
+            if waiting or self.job is not None or not find_hackatime():
+                return
+            self.next_update = time.monotonic() + UPDATE_RETRY_SECONDS
+            self.updating = self._update()
+        try:
+            next(self.updating)
+            return
+        except StopIteration:
+            self.update_problem = None
+        except Exception as exc:
+            problem = str(exc)
+            if problem != self.update_problem:
+                self.update_problem = problem
+                self.log(f"Blender Hackatime: could not update {HACKATIME}: {problem}")
+        self.updating = None
+
+    def _update(self):
+        yield from run_helper(__file__, UPDATE)
+        self.next_update = time.monotonic() + UPDATE_SECONDS
+
     def _keep(self):
         if self.batch:
             self.queue = (self.batch + self.queue)[-MAX_WAITING:]
@@ -422,6 +523,8 @@ class Sender:
 
     def stop(self):
         self.job = None
+        self.updating = None
+        self.next_update = None
         leftover = self.batch + self.queue
         self.batch, self.queue = [], []
         if not leftover:
@@ -518,8 +621,12 @@ class Sender:
             subprocess.Popen(args, stdin=stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **quiet_options())
 
 
+def main(args):
+    download_cli(update=UPDATE in args)
+
+
 if __name__ == "__main__":
     try:
-        download_cli()
+        main(sys.argv[1:])
     except Exception as exc:
         sys.exit(str(exc))

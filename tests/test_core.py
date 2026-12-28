@@ -391,10 +391,10 @@ class UploaderTest(unittest.TestCase):
         self.errors = []
         self.sender = cli.Sender("test", log=self.errors.append)
 
-    def download(self, script):
+    def download(self, script, *args):
         self.assertEqual(os.path.basename(script), "cli.py")
         yield
-        cli.download_cli()
+        cli.main(args)
 
     def find(self):
         return cli.finish(self.sender._find_or_download())
@@ -405,10 +405,10 @@ class UploaderTest(unittest.TestCase):
     def set_ai_start(self):
         cli.finish(self.sender._set_ai_start("x"))
 
-    def publish(self, checksum=None):
+    def publish(self, checksum=None, content=b"new uploader"):
         archive = self.release / (cli.build_name() + ".zip")
         with zipfile.ZipFile(archive, "w") as zf:
-            zf.writestr(cli.build_name() + cli.exe_suffix(), b"new uploader")
+            zf.writestr(cli.build_name() + cli.exe_suffix(), content)
         checksum = checksum or hashlib.sha256(archive.read_bytes()).hexdigest()
         (self.release / cli.CHECKSUMS).write_text(f"{'0' * 64}  other.zip\n{checksum}  {archive.name}\n")
 
@@ -431,7 +431,7 @@ class UploaderTest(unittest.TestCase):
         self.assertIn("hackatime-cli-", path)
         with open(path, "rb") as installed:
             self.assertEqual(installed.read(), b"new uploader")
-        self.assertEqual(os.listdir(cli.resource_dir()), [os.path.basename(path)])
+        self.assertEqual(sorted(os.listdir(cli.resource_dir())), [cli.INSTALLED_FILE, os.path.basename(path)])
 
     def test_hackatime_cli_is_preferred_and_kept(self):
         self.install(cli.build_name(cli.WAKATIME))
@@ -543,6 +543,180 @@ class UploaderTest(unittest.TestCase):
         heartbeat = core.resolve(scene(), "/a/b/c.blend")
         del heartbeat["line_additions"], heartbeat["line_deletions"]
         self.assertNotIn("--line-additions", self.command("hackatime-cli", heartbeat))
+
+    def uploader(self):
+        return pathlib.Path(cli.resource_dir(), cli.build_name() + cli.exe_suffix())
+
+    def update(self):
+        self.sender.prepare()
+        self.sender.job = None
+        self.sender.poll()
+        while self.sender.updating is not None:
+            self.sender.poll()
+
+    def fetched(self):
+        names = []
+        original = cli.fetch
+
+        def fetch(name, path):
+            names.append(name)
+            original(name, path)
+
+        patch = mock.patch.object(cli, "fetch", fetch)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return names
+
+    def test_an_old_uploader_is_updated(self):
+        self.install(cli.build_name())
+        self.publish()
+        self.update()
+        self.assertEqual(self.uploader().read_bytes(), b"new uploader")
+        self.assertTrue(cli.usable(self.uploader()))
+        self.assertEqual(self.errors, [])
+
+    def test_the_newest_uploader_is_not_downloaded_again(self):
+        self.publish()
+        self.find()
+        names = self.fetched()
+        self.update()
+        self.assertEqual(names, [cli.CHECKSUMS])
+        self.publish(content=b"newer uploader")
+        self.update()
+        self.assertEqual(self.uploader().read_bytes(), b"newer uploader")
+
+    def test_an_uploader_changed_by_another_plugin_is_checked_again(self):
+        self.publish()
+        self.find()
+        self.uploader().write_bytes(b"old uploader")
+        self.update()
+        self.assertEqual(self.uploader().read_bytes(), b"new uploader")
+
+    def test_a_failed_update_keeps_the_old_uploader(self):
+        self.install(cli.build_name())
+        for problem in ("no release", "wrong checksum", "no zip"):
+            with self.subTest(problem):
+                if problem != "no release":
+                    self.publish(checksum="1" * 64 if problem == "wrong checksum" else None)
+                if problem == "no zip":
+                    os.remove(self.release / (cli.build_name() + ".zip"))
+                self.errors.clear()
+                self.sender.update_problem = None
+                self.update()
+                self.assertEqual(self.uploader().read_bytes(), b"old uploader")
+                self.assertEqual(os.listdir(cli.resource_dir()), [self.uploader().name])
+                self.assertEqual(len(self.errors), 1)
+                self.assertIn("could not update hackatime-cli", self.errors[0])
+                self.assertEqual(self.sender.last_error, "")
+
+    def test_the_same_update_problem_is_named_once(self):
+        self.install(cli.build_name())
+        self.update()
+        self.update()
+        self.assertEqual(len(self.errors), 1)
+
+    def test_when_to_look_for_updates(self):
+        self.install(cli.build_name())
+        self.sender.poll()
+        self.assertIsNone(self.sender.updating)
+        now = time.monotonic()
+        self.update()
+        self.assertAlmostEqual(self.sender.next_update - now, cli.UPDATE_RETRY_SECONDS, delta=30)
+        self.publish()
+        self.update()
+        self.assertAlmostEqual(self.sender.next_update - now, cli.UPDATE_SECONDS, delta=30)
+        self.sender.poll()
+        self.assertIsNone(self.sender.updating)
+
+    def test_heartbeats_do_not_wait_for_an_update(self):
+        self.internal_date()
+        self.install(cli.build_name())
+        ran = []
+
+        def run(args, timeout, given=None, started=None):
+            started()
+            ran.append(args)
+            yield
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(cli, "run", run), mock.patch.object(cli, "run_helper", lambda *args: iter(lambda: None, "never")):
+            self.sender.prepare()
+            self.finish_sending()
+            self.sender.poll()
+            self.assertIsNotNone(self.sender.updating)
+            self.submit_one()
+            self.finish_sending()
+        self.assertEqual(len(ran), 1)
+
+    def test_a_missing_uploader_is_left_to_the_first_download(self):
+        self.publish()
+        self.sender.prepare()
+        self.sender.job = None
+        self.sender.poll()
+        self.assertIsNone(self.sender.updating)
+
+    def test_someones_own_uploader_is_left_alone(self):
+        self.install(cli.build_name())
+        self.publish()
+        done = mock.Mock(stdout=b"<local-build>\n")
+        with mock.patch.object(cli.subprocess, "run", return_value=done):
+            self.update()
+        self.assertEqual(self.uploader().read_bytes(), b"old uploader")
+
+    @unittest.skipIf(sys.platform == "win32", "links need extra rights on Windows")
+    def test_a_link_is_left_alone(self):
+        self.install("mine")
+        self.uploader().symlink_to(pathlib.Path(cli.resource_dir(), "mine"))
+        self.publish()
+        self.update()
+        self.assertTrue(self.uploader().is_symlink())
+        self.assertEqual(self.uploader().read_bytes(), b"old uploader")
+
+    def test_a_running_uploader_is_moved_aside(self):
+        self.install(cli.build_name())
+        self.publish()
+        target = str(self.uploader())
+        original = os.replace
+
+        def replace(source, wanted):
+            if str(wanted) == target and os.path.exists(target):
+                raise PermissionError("in use")
+            original(source, wanted)
+
+        with mock.patch.object(cli.os, "replace", replace):
+            self.update()
+        self.assertEqual(self.uploader().read_bytes(), b"new uploader")
+        self.assertEqual(len(list(self.uploader().parent.glob("*.old"))), 1)
+        self.update()
+        self.assertEqual(list(self.uploader().parent.glob("*.old")), [])
+
+    def test_a_blocked_update_puts_the_old_uploader_back(self):
+        self.install(cli.build_name())
+        self.publish()
+        target = str(self.uploader())
+        original = os.replace
+
+        def replace(source, wanted):
+            if str(wanted) == target and not str(source).endswith(".old"):
+                raise PermissionError("blocked")
+            original(source, wanted)
+
+        with mock.patch.object(cli.os, "replace", replace), mock.patch.object(cli, "PLACE_SECONDS", 0):
+            self.update()
+        self.assertEqual(self.uploader().read_bytes(), b"old uploader")
+        self.assertIn("blocked", self.errors[0])
+
+    @unittest.skipUnless(sys.platform == "win32", "only Windows locks running programs")
+    def test_a_really_running_uploader_is_updated(self):
+        os.makedirs(cli.resource_dir())
+        shutil.copy2(os.path.join(os.environ["SystemRoot"], "System32", "PING.EXE"), self.uploader())
+        running = cli.subprocess.Popen([str(self.uploader()), "-n", "30", "127.0.0.1"], stdout=cli.subprocess.DEVNULL, **cli.quiet_options())
+        self.addCleanup(running.wait)
+        self.addCleanup(running.kill)
+        self.publish()
+        self.update()
+        self.assertEqual(self.uploader().read_bytes(), b"new uploader")
+        self.assertIsNone(running.poll())
 
     def test_running_a_program(self):
         code = "import sys; sys.stdout.write(sys.stdin.read().upper()); sys.exit('oh no')"
