@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "blender_hackatime"
-version = "0.1.5"
+version = "0.1.6"
 name = "Blender Hackatime"
 tagline = "Detailed Hackatime heartbeats with cursor and mouse positions"
 maintainer = "Hack Club"
