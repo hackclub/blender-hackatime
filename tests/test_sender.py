@@ -61,8 +61,8 @@ class SenderTest(unittest.TestCase):
             time.sleep(0.2)
         return entries
 
-    def heartbeat(self, x, blend, when, lines=0, edits=0):
-        heartbeat = core.resolve(core.Heartbeat("building", core.BLEND_LANGUAGE, x, 5, lines, edits=edits), blend)
+    def heartbeat(self, x, blend, when, lines=0, edits=0, points=(0, 0)):
+        heartbeat = core.resolve(core.Heartbeat("building", core.BLEND_LANGUAGE, x, 5, lines, edits=edits, added=points[0], removed=points[1]), blend)
         heartbeat["time"] = when
         return heartbeat
 
@@ -81,6 +81,16 @@ class SenderTest(unittest.TestCase):
         self.assertEqual(by_line[1]["category"], "building")
         self.assertEqual(os.path.normpath(by_line[3]["entity"]), core.UNSAVED_BLEND)
         self.assertFalse(by_line[3].get("project"))
+
+    def test_points_reach_the_server_when_the_uploader_knows_them(self):
+        now = time.time()
+        knows = cli.finish(cli.knows_flag(cli.find_hackatime(), cli.POINTS_FLAG))
+        self.sender.submit([self.heartbeat(1, self.blend, now - 30, 98, 4, (7, 3)), self.heartbeat(2, self.blend, now - 20, 98, 6, (0, 5))])
+        entries = self.received(2)
+        self.sender.stop()
+        self.assertEqual(self.errors, [])
+        points = {h["lineno"]: (h.get("line_additions"), h.get("line_deletions")) for h in entries}
+        self.assertEqual(points, {1: (7, 3), 2: (0, 5)} if knows else {1: (None, None), 2: (None, None)})
 
     def test_stop_sends_what_is_left(self):
         now = time.time()

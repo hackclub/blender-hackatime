@@ -31,6 +31,8 @@ MAX_WAITING = 1000
 WAITING_FILE = "blender-hackatime-waiting.json"
 AI_FLAG = "--sync-ai-disabled"
 EDITS_FLAG = "--human-line-changes"
+POINTS_FLAG = "--line-additions"
+REMOVED_FLAG = "--line-deletions"
 AI_KEY = "ai_logs_last_parsed_at"
 AI_DATE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")
 AI_WRITE_SECONDS = 30.0
@@ -235,12 +237,12 @@ def write_ai_start_date(cli):
 
 
 def knows_flag(cli, flag):
-    if not is_wakatime(cli):
+    if flag != POINTS_FLAG and not is_wakatime(cli):
         return True
     try:
         shown = yield from run([cli, "--help"], FLAGS_SECONDS)
     except (OSError, RuntimeError):
-        return True
+        return flag != POINTS_FLAG
     return flag.encode() in shown.stdout
 
 
@@ -493,6 +495,8 @@ class Sender:
             args.append(AI_FLAG)
         if first.get("human_line_changes") is not None and (yield from knows_flag(cli, EDITS_FLAG)):
             args += [EDITS_FLAG, str(first["human_line_changes"])]
+        if first.get("line_additions") is not None and (yield from knows_flag(cli, POINTS_FLAG)):
+            args += [POINTS_FLAG, str(first["line_additions"]), REMOVED_FLAG, str(first["line_deletions"])]
         if not extra:
             return args, b""
         return [*args, "--extra-heartbeats"], json.dumps([extra_heartbeat(h) for h in extra]).encode() + b"\n"

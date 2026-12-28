@@ -98,6 +98,7 @@ def steps():
         check("click cursorpos is flipped mouse y", clicked.get("cursorpos") == win.height - 1 - vy, f"{clicked.get('cursorpos')} vs {win.height - 1 - vy}")
         check("click lines is the scene size", clicked.get("lines") == 8, clicked.get("lines"))
         check("first click has no edits yet", clicked.get("human_line_changes") == 0, clicked.get("human_line_changes"))
+        check("first click adds no points", (clicked.get("line_additions"), clicked.get("line_deletions")) in ((0, 0), (None, None)), str(clicked))
         check("click category building", clicked.get("category") == "building", clicked.get("category"))
         check("click language", clicked.get("language") == "Blender", clicked.get("language"))
         check("click project", clicked.get("project") == "garden", clicked.get("project"))
@@ -345,6 +346,8 @@ def edit_steps():
     yield 0.4
     expect("leaving sculpt mode", 0)
 
+    tracker.count_points()
+    tracker.added = tracker.removed = 0
     size, count = loaded.scene_size(), len(bpy.data.objects)
     choose_cube()
     yield 0.3
@@ -358,6 +361,19 @@ def edit_steps():
     yield 0.6
     check("the copy is gone", len(bpy.data.objects) == count and loaded.scene_size() == size, f"{len(bpy.data.objects)} {loaded.scene_size()}")
     expect("deleting", 1)
+    tracker.count_points()
+    check("points added and removed are both counted", (tracker.added, tracker.removed) == (size, size), f"{tracker.added} {tracker.removed} {size}")
+
+    first = window().scene
+    key = loaded.scene_key()
+    window().scene = bpy.data.scenes.new("Empty")
+    yield 0.3
+    tracker.count_points()
+    check("another scene has its own size", loaded.scene_key() != key and (tracker.added, tracker.removed) == (size, size), f"{tracker.added} {tracker.removed}")
+    window().scene = first
+    yield 0.3
+    tracker.count_points()
+    check("going back is no edit", loaded.scene_key() == key and (tracker.added, tracker.removed) == (size, size), f"{tracker.added} {tracker.removed}")
 
     bpy.data.objects["Cube"].location.x += 1
     yield 0.5

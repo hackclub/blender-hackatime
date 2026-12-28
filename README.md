@@ -12,7 +12,7 @@ Works with Blender 4.2 or newer.
 
 When there is a new version, an **Update Hackatime** button appears at the bottom of the Blender window.
 
-Along with your time, it sends your mouse position, how many points your scene has and how many edits you made.
+Along with your time, it sends your mouse position, how many points your scene has, how many you added or removed and how many edits you made.
 
 It also reads the chat logs of AI tools such as Claude Code, in all your projects, and sends the time they spent on your code, but not your prompts. This starts from the day you install the add-on. To turn it off, add `sync_ai_disabled = true` under `[settings]` in `~/.wakatime.cfg`.
 

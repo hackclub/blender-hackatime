@@ -72,6 +72,8 @@ class Heartbeat:
     inner: object = None
     time: float = field(default=0.0)
     edits: object = None
+    added: object = None
+    removed: object = None
 
     def key(self):
         return (self.path, self.inner)
@@ -100,6 +102,8 @@ def resolve(heartbeat, blend_path):
         "cursorpos": heartbeat.cursorpos,
         "lines": heartbeat.lines,
         "human_line_changes": heartbeat.edits,
+        "line_additions": heartbeat.added,
+        "line_deletions": heartbeat.removed,
         "is_write": heartbeat.is_write,
         "is_unsaved_entity": unsaved,
         "alternate_project": project_for(blend_path) if blend_path else None,
@@ -108,10 +112,11 @@ def resolve(heartbeat, blend_path):
 
 
 class Tracker:
-    def __init__(self, sink, clock=time.time, measure=lambda: 0):
+    def __init__(self, sink, clock=time.time, measure=lambda: 0, place=lambda: None):
         self.sink = sink
         self.clock = clock
         self.measure = measure
+        self.place = place
         self.reset("")
 
     def reset(self, blend_path):
@@ -123,6 +128,10 @@ class Tracker:
         self.last_writes = {}
         self.active_since_save = False
         self.edits = 0
+        self.added = 0
+        self.removed = 0
+        self.sizes = {}
+        self.unmeasured = False
 
     def file_loaded(self, blend_path):
         self.flush_unsaved()
@@ -150,6 +159,19 @@ class Tracker:
     def edited(self):
         self.active_since_save = True
         self.edits = min(self.edits + 1, MAX_COUNT)
+        self.unmeasured = True
+
+    def count_points(self):
+        self.unmeasured = False
+        size = self.measure()
+        if size is None:
+            return 0
+        place = self.place()
+        change = size - self.sizes.get(place, size)
+        self.sizes[place] = size
+        self.added += max(change, 0)
+        self.removed += max(-change, 0)
+        return size
 
     def activity(self, heartbeat):
         now = self.clock()
@@ -160,6 +182,8 @@ class Tracker:
         if changed or self.last_sent is None or now - self.last_sent >= HEARTBEAT_INTERVAL:
             self._mark(heartbeat, now)
             self._emit([heartbeat])
+        elif self.unmeasured and heartbeat.is_scene():
+            self.count_points()
 
     def text_saved(self, heartbeat):
         now = self.clock()
@@ -186,8 +210,10 @@ class Tracker:
 
     def _mark(self, heartbeat, now):
         if heartbeat.is_scene():
-            heartbeat.lines = min(self.measure(), MAX_COUNT)
+            heartbeat.lines = min(self.count_points(), MAX_COUNT)
             heartbeat.edits, self.edits = self.edits, 0
+            heartbeat.added, self.added = min(self.added, MAX_COUNT), 0
+            heartbeat.removed, self.removed = min(self.removed, MAX_COUNT), 0
         self.last_key = heartbeat.key()
         self.last_category = heartbeat.category
         self.last_sent = now

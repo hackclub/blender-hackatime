@@ -233,6 +233,91 @@ class CountsTest(unittest.TestCase):
         self.assertEqual(self.sent[0]["lines"], core.MAX_COUNT)
 
 
+class PointsTest(unittest.TestCase):
+    def setUp(self):
+        self.sent = []
+        self.clock = Clock()
+        self.size = 100
+        self.place = "Scene"
+        self.measured = 0
+        self.tracker = core.Tracker(self.sent.extend, clock=self.clock, measure=self.measure, place=lambda: self.place)
+        self.blend = os.path.join(os.sep, "work", "rocket", "ship.blend")
+        self.tracker.file_loaded(self.blend)
+        self.tracker.activity(scene())
+
+    def measure(self):
+        self.measured += 1
+        return self.size
+
+    def edit(self, size):
+        self.tracker.activity(scene())
+        self.size = size
+        self.tracker.edited()
+
+    def beat(self):
+        self.clock.now += core.HEARTBEAT_INTERVAL
+        self.tracker.activity(scene())
+        return self.sent[-1]["line_additions"], self.sent[-1]["line_deletions"]
+
+    def test_opening_a_file_adds_nothing(self):
+        self.assertEqual((self.sent[0]["line_additions"], self.sent[0]["line_deletions"]), (0, 0))
+
+    def test_added_points(self):
+        self.edit(150)
+        self.assertEqual(self.beat(), (50, 0))
+        self.assertEqual(self.beat(), (0, 0))
+
+    def test_work_that_cancels_out_still_shows(self):
+        self.edit(20)
+        self.edit(100)
+        self.assertEqual(self.beat(), (80, 80))
+        self.assertEqual(self.sent[-1]["lines"], 100)
+
+    def test_clicks_without_edits_do_not_measure(self):
+        self.edit(150)
+        for _ in range(50):
+            self.tracker.activity(scene())
+        self.assertEqual(self.measured, 2)
+
+    def test_another_scene_is_not_an_edit(self):
+        self.edit(150)
+        self.tracker.activity(scene())
+        self.place, self.size = "Other", 9000
+        self.assertEqual(self.beat(), (50, 0))
+        self.edit(9001)
+        self.assertEqual(self.beat(), (1, 0))
+        self.place, self.size = "Scene", 150
+        self.assertEqual(self.beat(), (0, 0))
+
+    def test_a_failed_measurement_is_not_a_deletion(self):
+        self.size = None
+        self.assertEqual(self.beat(), (0, 0))
+        self.assertEqual(self.sent[-1]["lines"], 0)
+        self.size = 110
+        self.assertEqual(self.beat(), (10, 0))
+
+    def test_another_file_starts_from_zero(self):
+        self.edit(150)
+        self.tracker.file_loaded(self.blend)
+        self.size = 7
+        self.assertEqual(self.beat(), (0, 0))
+
+    def test_scripts_leave_the_points(self):
+        self.edit(150)
+        self.tracker.activity(script())
+        self.assertEqual((self.sent[-1]["line_additions"], self.sent[-1]["line_deletions"]), (None, None))
+        self.assertEqual(self.beat(), (50, 0))
+
+    def test_a_save_carries_the_points(self):
+        self.edit(150)
+        self.tracker.blend_saved(self.blend, scene())
+        self.assertEqual(self.sent[-1]["line_additions"], 50)
+
+    def test_huge_changes_fit_the_field(self):
+        self.edit(5_000_000_000)
+        self.assertEqual(self.beat(), (core.MAX_COUNT, 0))
+
+
 class HelpersTest(unittest.TestCase):
     def test_categories(self):
         self.assertEqual(core.category_for("TEXT_EDITOR", "TEXT_EDITOR", "OBJECT"), "coding")
@@ -431,6 +516,33 @@ class UploaderTest(unittest.TestCase):
                 self.assertEqual(cli.EDITS_FLAG in args, expected)
                 if expected:
                     self.assertEqual(args[args.index(cli.EDITS_FLAG) + 1], "4")
+
+    def test_points_are_sent_only_when_the_uploader_knows_them(self):
+        heartbeat = core.resolve(core.Heartbeat("building", core.BLEND_LANGUAGE, 1, 2, 98, edits=4, added=7, removed=3), "/a/b/c.blend")
+        cases = (
+            (b"--human-line-changes\n --line-additions int", True),
+            (b"--human-line-changes", False),
+            (RuntimeError("timed out"), False),
+        )
+        for shown, expected in cases:
+            for name in ("hackatime-cli-linux-amd64", "wakatime-cli"):
+                def run(args, timeout, shown=shown):
+                    yield
+                    if isinstance(shown, Exception):
+                        raise shown
+                    return mock.Mock(stdout=shown)
+
+                with self.subTest(shown=shown, name=name), mock.patch.object(cli, "run", run):
+                    args = self.command(name, heartbeat)
+                    self.assertEqual(("--line-additions" in args, "--line-deletions" in args), (expected, expected))
+                    if expected:
+                        self.assertEqual(args[args.index("--line-additions") + 1], "7")
+                        self.assertEqual(args[args.index("--line-deletions") + 1], "3")
+
+    def test_heartbeats_kept_by_an_older_version_still_go(self):
+        heartbeat = core.resolve(scene(), "/a/b/c.blend")
+        del heartbeat["line_additions"], heartbeat["line_deletions"]
+        self.assertNotIn("--line-additions", self.command("hackatime-cli", heartbeat))
 
     def test_running_a_program(self):
         code = "import sys; sys.stdout.write(sys.stdin.read().upper()); sys.exit('oh no')"

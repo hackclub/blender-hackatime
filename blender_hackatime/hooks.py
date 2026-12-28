@@ -100,7 +100,11 @@ def scene_size():
         return sum(len(bmesh.from_edit_mesh(mesh).verts if mesh.is_editmode else mesh.vertices) for mesh in meshes.values())
     except Exception as exc:
         report(f"could not measure the scene: {exc}")
-        return 0
+        return None
+
+
+def scene_key():
+    return bpy.context.scene.session_uid
 
 
 def is_tool_running():
@@ -378,7 +382,7 @@ def shutdown():
 
 def register():
     state.sender = cli.Sender(user_agent())
-    state.tracker = core.Tracker(state.sender.submit, measure=scene_size)
+    state.tracker = core.Tracker(state.sender.submit, measure=scene_size, place=scene_key)
     state.tracker.file_loaded(current_blend())
     state.generation += 1
     state.listeners.clear()
