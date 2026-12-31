@@ -5,7 +5,8 @@ import bpy
 from . import cli, hooks, updates
 
 WATCH_SECONDS = 1.0
-STRAY_CLICK_SECONDS = 1.0
+STRAY_INPUT_SECONDS = 1.0
+ALLOW_EVENTS = {"LEFTMOUSE", "RET", "NUMPAD_ENTER"}
 OFFLINE_TITLE = "Hackatime can't send your time"
 ALLOW_ONLINE = "Allow Online Access"
 
@@ -94,8 +95,8 @@ class BLENDERHACKATIME_OT_allow_online(bpy.types.Operator):
     bl_options = {"INTERNAL"}
 
     def invoke(self, context, event):
-        # Blender opens the pop-up with this button under the mouse, so a click meant for something else can land on it.
-        if event.type != "LEFTMOUSE" or time.monotonic() - asked_at < STRAY_CLICK_SECONDS:
+        # Blender opens the pop-up with this button under the mouse, so input meant for something else can land on it.
+        if event.type not in ALLOW_EVENTS or time.monotonic() - asked_at < STRAY_INPUT_SECONDS:
             return {"CANCELLED"}
         return bpy.ops.extensions.userpref_allow_online()
 

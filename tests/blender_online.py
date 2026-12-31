@@ -97,7 +97,7 @@ def steps():
     check("red warning and button", drawn() == [("label", True), ("button", True)], drawn())
     stray = {
         "the A key": lambda: tap("A", x, y, "a"),
-        "Enter": lambda: tap("RET", x, y),
+        "Enter as it appears": lambda: tap("RET", x, y),
         "a click as it appears": lambda: tap("LEFTMOUSE", x, y),
     }
     for name, action in stray.items():
@@ -119,6 +119,16 @@ def steps():
     draws = 0
     yield 3.0
     check("a closed pop-up stays closed", draws == 0, draws)
+
+    for key in ("RET", "NUMPAD_ENTER"):
+        ask()
+        yield 1.2
+        tap(key, x, y)
+        yield 0.5
+        check(f"{key} turns it on", bpy.app.online_access)
+        bpy.context.preferences.system.use_online_access = False
+        tap("ESC", x, y)
+        yield 0.5
 
     spot = None
     for below in range(0, 150, 10):
