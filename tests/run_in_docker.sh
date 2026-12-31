@@ -55,18 +55,18 @@ in_app 'curl -s -o /dev/null -w "fake server %{http_code}\n" http://127.0.0.1:87
 ENVS="WAKATIME_HOME=/tmp/wakahome FAKE_HACKATIME_LOG=/tmp/fake/heartbeats.jsonl"
 
 step "background test"
-in_app ": > /tmp/fake/heartbeats.jsonl; $ENVS TEST_ROOT=/tmp/bh-bg timeout 300 $BLENDER -b --python /config/bh/tests/blender_background.py 2>&1 | tee /tmp/background-full.log | grep -E '^(PASS|FAIL|RESULT|Traceback|  File|[A-Za-z]*Error)' "
+in_app ": > /tmp/fake/heartbeats.jsonl; $ENVS TEST_ROOT=/tmp/bh-bg timeout 300 $BLENDER -b --online-mode --python /config/bh/tests/blender_background.py 2>&1 | tee /tmp/background-full.log | grep -E '^(PASS|FAIL|RESULT|Traceback|  File|[A-Za-z]*Error)' "
 quit_check '"lineno": 4002'
 in_app 'cat /tmp/fake/heartbeats.jsonl' > "$OUT/background.jsonl"
 
 step "gui test with listener restarts"
-in_app ": > /tmp/fake/heartbeats.jsonl; $GUI_ENV $ENVS TEST_ROOT=/tmp/bh-gui LISTENER_LIFETIME=3 AUTOSAVE_WAIT=${AUTOSAVE_WAIT:-100} timeout 400 $BLENDER --enable-event-simulate --python /config/bh/tests/blender_gui.py 2>&1 | tee /tmp/gui-full.log | grep -E '^(PASS|FAIL|RESULT|FACTS|AUTOSAVE|Traceback|  File|[A-Za-z]*Error)'"
+in_app ": > /tmp/fake/heartbeats.jsonl; $GUI_ENV $ENVS TEST_ROOT=/tmp/bh-gui LISTENER_LIFETIME=3 AUTOSAVE_WAIT=${AUTOSAVE_WAIT:-100} timeout 400 $BLENDER --online-mode --enable-event-simulate --python /config/bh/tests/blender_gui.py 2>&1 | tee /tmp/gui-full.log | grep -E '^(PASS|FAIL|RESULT|FACTS|AUTOSAVE|Traceback|  File|[A-Za-z]*Error)'"
 quit_check 'untitled.blend'
 in_app 'cat /tmp/fake/heartbeats.jsonl' > "$OUT/gui.jsonl"
 
 if [ "${CONTROL:-1}" = 1 ]; then
   step "control: gui test without listener restarts"
-  in_app ": > /tmp/fake/heartbeats.jsonl; $GUI_ENV $ENVS TEST_ROOT=/tmp/bh-gui2 LISTENER_LIFETIME=100000 AUTOSAVE_WAIT=${AUTOSAVE_WAIT:-100} timeout 400 $BLENDER --enable-event-simulate --python /config/bh/tests/blender_gui.py 2>&1 | tee /tmp/gui-full.log | grep -E '^(PASS|FAIL|RESULT|FACTS|AUTOSAVE|Traceback|  File|[A-Za-z]*Error)'"
+  in_app ": > /tmp/fake/heartbeats.jsonl; $GUI_ENV $ENVS TEST_ROOT=/tmp/bh-gui2 LISTENER_LIFETIME=100000 AUTOSAVE_WAIT=${AUTOSAVE_WAIT:-100} timeout 400 $BLENDER --online-mode --enable-event-simulate --python /config/bh/tests/blender_gui.py 2>&1 | tee /tmp/gui-full.log | grep -E '^(PASS|FAIL|RESULT|FACTS|AUTOSAVE|Traceback|  File|[A-Za-z]*Error)'"
   quit_check 'untitled.blend'
 fi
 echo "=== done"
