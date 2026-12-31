@@ -1,13 +1,18 @@
+import time
+
 import bpy
 
 from . import cli, hooks, updates
 
 WATCH_SECONDS = 1.0
+STRAY_INPUT_SECONDS = 1.0
+ALLOW_EVENTS = {"LEFTMOUSE", "RET", "NUMPAD_ENTER"}
 OFFLINE_TITLE = "Hackatime can't send your time"
 ALLOW_ONLINE = "Allow Online Access"
 
 updater = None
 shown = None
+asked_at = None
 
 
 def own_repo():
@@ -90,7 +95,8 @@ class BLENDERHACKATIME_OT_allow_online(bpy.types.Operator):
     bl_options = {"INTERNAL"}
 
     def invoke(self, context, event):
-        if event.type != "LEFTMOUSE":
+        # Blender opens the pop-up with this button under the mouse, so input meant for something else can land on it.
+        if event.type not in ALLOW_EVENTS or time.monotonic() - asked_at < STRAY_INPUT_SECONDS:
             return {"CANCELLED"}
         return bpy.ops.extensions.userpref_allow_online()
 
@@ -101,14 +107,19 @@ class BLENDERHACKATIME_OT_ask_online(bpy.types.Operator):
     bl_options = {"INTERNAL"}
 
     def invoke(self, context, event):
+        global asked_at
+        asked_at = None
         return context.window_manager.invoke_props_dialog(self, width=400, title=OFFLINE_TITLE)
 
     def draw(self, context):
+        global asked_at
+        if asked_at is None:
+            asked_at = time.monotonic()
         column = self.layout.column()
         column.label(text="Blender's online access is off, so your time stays on this computer.")
         column.label(text="Turning it on also lets Blender and other add-ons use the internet.")
         column.template_popup_confirm(
-            BLENDERHACKATIME_OT_allow_online.bl_idname, text=ALLOW_ONLINE, cancel_text="Not Now", cancel_default=True
+            BLENDERHACKATIME_OT_allow_online.bl_idname, text=ALLOW_ONLINE, cancel_text="Not Now"
         )
 
     def execute(self, context):

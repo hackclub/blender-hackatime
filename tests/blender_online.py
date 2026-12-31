@@ -97,10 +97,14 @@ def steps():
     check("red warning and button", drawn() == [("label", True), ("button", True)], drawn())
     stray = {
         "the A key": lambda: tap("A", x, y, "a"),
-        "Enter": lambda: tap("RET", x, y),
-        "a click without moving": lambda: tap("LEFTMOUSE", x, y),
+        "Enter as it appears": lambda: tap("RET", x, y),
+        "a click as it appears": lambda: tap("LEFTMOUSE", x, y),
     }
     for name, action in stray.items():
+        tap("ESC", x, y)
+        yield 0.5
+        ask()
+        yield 0.2
         action()
         yield 1.0
         check(f"{name} changes nothing", not bpy.app.online_access)
@@ -116,6 +120,16 @@ def steps():
     yield 3.0
     check("a closed pop-up stays closed", draws == 0, draws)
 
+    for key in ("RET", "NUMPAD_ENTER"):
+        ask()
+        yield 1.2
+        tap(key, x, y)
+        yield 0.5
+        check(f"{key} turns it on", bpy.app.online_access)
+        bpy.context.preferences.system.use_online_access = False
+        tap("ESC", x, y)
+        yield 0.5
+
     spot = None
     for below in range(0, 150, 10):
         for right in (0, 150):
@@ -123,7 +137,7 @@ def steps():
             simulate("MOUSEMOVE", "NOTHING", x, y)
             yield 0.2
             ask()
-            yield 0.4
+            yield 1.2
             yield from click(x + right, y - below)
             if bpy.app.online_access:
                 spot = (x + right, y - below)
@@ -141,7 +155,7 @@ def steps():
     simulate("MOUSEMOVE", "NOTHING", x, y)
     yield 0.2
     ask()
-    yield 0.4
+    yield 1.2
     for step in [*range(0, 400, 40), *range(400, 0, -40)]:
         simulate("MOUSEMOVE", "NOTHING", x + step, y - step // 2)
         yield 0.05
