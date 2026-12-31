@@ -442,8 +442,9 @@ def take_waiting():
 
 
 class Sender:
-    def __init__(self, plugin, log=print):
+    def __init__(self, plugin, log=print, online=lambda: True):
         self.plugin = plugin
+        self.online = online
         self.log = log
         self.queue = []
         self.batch = []
@@ -460,7 +461,8 @@ class Sender:
 
     def prepare(self):
         self.next_update = time.monotonic()
-        self.queue = take_waiting() + self.queue
+        if self.online():
+            self.queue = take_waiting() + self.queue
         if self.job is None:
             self.job = self._work()
 
@@ -491,7 +493,7 @@ class Sender:
     def _poll_update(self):
         if self.updating is None:
             waiting = self.next_update is None or time.monotonic() < self.next_update
-            if waiting or self.job is not None or not find_hackatime():
+            if waiting or self.job is not None or not self.online() or not find_hackatime():
                 return
             self.next_update = time.monotonic() + UPDATE_RETRY_SECONDS
             self.updating = self._update()
@@ -530,7 +532,7 @@ class Sender:
         if not leftover:
             return
         try:
-            cli = find_cli()
+            cli = find_cli() if self.online() else None
             if cli:
                 self._leave(cli, leftover)
                 return
@@ -542,6 +544,11 @@ class Sender:
             self._report(str(exc))
 
     def _work(self):
+        if not self.online():
+            while not self.online():
+                self.queue = self.queue[-MAX_WAITING:]
+                yield
+            self.queue = take_waiting() + self.queue
         self.batch, self.queue = self.queue, []
         cli = yield from self._find_or_download()
         if cli:

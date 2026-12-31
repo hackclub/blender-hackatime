@@ -381,7 +381,7 @@ def shutdown():
 
 
 def register():
-    state.sender = cli.Sender(user_agent())
+    state.sender = cli.Sender(user_agent(), online=lambda: bpy.app.online_access)
     state.tracker = core.Tracker(state.sender.submit, measure=scene_size, place=scene_key)
     state.tracker.file_loaded(current_blend())
     state.generation += 1
