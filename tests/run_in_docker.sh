@@ -59,6 +59,11 @@ in_app ": > /tmp/fake/heartbeats.jsonl; $ENVS TEST_ROOT=/tmp/bh-bg timeout 300 $
 quit_check '"lineno": 4002'
 in_app 'cat /tmp/fake/heartbeats.jsonl' > "$OUT/background.jsonl"
 
+step "online access test"
+for mode in "" --offline-mode; do
+  in_app "$GUI_ENV $ENVS timeout 100 $BLENDER $mode --enable-event-simulate --python /config/bh/tests/blender_online.py 2>&1 | grep -E '^(PASS|FAIL|RESULT|Traceback|  File|[A-Za-z]*Error)'"
+done
+
 step "gui test with listener restarts"
 in_app ": > /tmp/fake/heartbeats.jsonl; $GUI_ENV $ENVS TEST_ROOT=/tmp/bh-gui LISTENER_LIFETIME=3 AUTOSAVE_WAIT=${AUTOSAVE_WAIT:-100} timeout 400 $BLENDER --online-mode --enable-event-simulate --python /config/bh/tests/blender_gui.py 2>&1 | tee /tmp/gui-full.log | grep -E '^(PASS|FAIL|RESULT|FACTS|AUTOSAVE|Traceback|  File|[A-Za-z]*Error)'"
 quit_check 'untitled.blend'

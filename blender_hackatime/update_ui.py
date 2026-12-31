@@ -83,21 +83,36 @@ class BLENDERHACKATIME_OT_update(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class BLENDERHACKATIME_OT_allow_online(bpy.types.Operator):
+    bl_idname = "preferences.blender_hackatime_allow_online"
+    bl_label = ALLOW_ONLINE
+    bl_description = "Let Blender and its add-ons use the internet"
+    bl_options = {"INTERNAL"}
+
+    def invoke(self, context, event):
+        if event.type != "LEFTMOUSE":
+            return {"CANCELLED"}
+        return bpy.ops.extensions.userpref_allow_online()
+
+
 class BLENDERHACKATIME_OT_ask_online(bpy.types.Operator):
     bl_idname = "preferences.blender_hackatime_ask_online"
     bl_label = OFFLINE_TITLE
     bl_options = {"INTERNAL"}
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self, width=400, title=OFFLINE_TITLE, confirm_text=ALLOW_ONLINE)
+        return context.window_manager.invoke_props_dialog(self, width=400, title=OFFLINE_TITLE)
 
     def draw(self, context):
         column = self.layout.column()
         column.label(text="Blender's online access is off, so your time stays on this computer.")
         column.label(text="Turning it on also lets Blender and other add-ons use the internet.")
+        column.template_popup_confirm(
+            BLENDERHACKATIME_OT_allow_online.bl_idname, text=ALLOW_ONLINE, cancel_text="Not Now", cancel_default=True
+        )
 
     def execute(self, context):
-        return bpy.ops.extensions.userpref_allow_online()
+        return {"FINISHED"}
 
 
 def ask_online():
@@ -106,7 +121,6 @@ def ask_online():
     windows = bpy.context.window_manager.windows
     if not windows:
         return WATCH_SECONDS
-    # The preferences window covers the main one, so ask there when it is open.
     window = next((w for w in windows if any(a.type == "PREFERENCES" for a in w.screen.areas)), windows[0])
     with bpy.context.temp_override(window=window):
         bpy.ops.preferences.blender_hackatime_ask_online("INVOKE_DEFAULT")
@@ -116,9 +130,10 @@ def ask_online():
 def draw_button(layout):
     if not bpy.app.online_access:
         layout = layout.column() if layout.direction == "VERTICAL" else layout.row()
-        layout.alert = True
+        layout.alert = not bpy.app.online_access_override
         layout.label(text=OFFLINE_TITLE, icon="ERROR")
-        layout.operator("extensions.userpref_allow_online", text=ALLOW_ONLINE)
+        if not bpy.app.online_access_override:
+            layout.operator("extensions.userpref_allow_online", text=ALLOW_ONLINE)
         return
     if updater is None or updater.latest is None:
         return
@@ -141,6 +156,7 @@ def draw_preferences(layout):
 def register():
     global updater, shown
     bpy.utils.register_class(BLENDERHACKATIME_OT_update)
+    bpy.utils.register_class(BLENDERHACKATIME_OT_allow_online)
     bpy.utils.register_class(BLENDERHACKATIME_OT_ask_online)
     if bpy.app.background:
         return
@@ -164,4 +180,5 @@ def unregister():
     if bpy.app.timers.is_registered(ask_online):
         bpy.app.timers.unregister(ask_online)
     bpy.utils.unregister_class(BLENDERHACKATIME_OT_ask_online)
+    bpy.utils.unregister_class(BLENDERHACKATIME_OT_allow_online)
     bpy.utils.unregister_class(BLENDERHACKATIME_OT_update)
