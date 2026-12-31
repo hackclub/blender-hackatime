@@ -106,14 +106,24 @@ def steps():
         ask()
         yield 0.2
         action()
-        yield 1.0
+        yield 1.5
         check(f"{name} changes nothing", not bpy.app.online_access)
+        bpy.context.preferences.system.use_online_access = False
+        tap("RET", x, y)
+        yield 0.5
+        check(f"{name} leaves the pop-up open", bpy.app.online_access)
         bpy.context.preferences.system.use_online_access = False
         tap("ESC", x, y)
         yield 0.5
         ask()
         yield 1.0
         check(f"pop-up after {name}", draws > 0)
+    tap("ESC", x, y)
+    yield 0.5
+    ask()
+    yield 0.2
+    tap("RET", x, y)
+    yield 0.5
     tap("ESC", x, y)
     yield 0.5
     draws = 0

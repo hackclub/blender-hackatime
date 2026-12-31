@@ -97,6 +97,8 @@ class BLENDERHACKATIME_OT_allow_online(bpy.types.Operator):
     def invoke(self, context, event):
         # Blender opens the pop-up with this button under the mouse, so input meant for something else can land on it.
         if event.type not in ALLOW_EVENTS or time.monotonic() - asked_at < STRAY_INPUT_SECONDS:
+            if not bpy.app.timers.is_registered(ask_online):
+                bpy.app.timers.register(ask_online, first_interval=0.0, persistent=True)
             return {"CANCELLED"}
         return bpy.ops.extensions.userpref_allow_online()
 
