@@ -98,9 +98,13 @@ def steps():
     stray = {
         "the A key": lambda: tap("A", x, y, "a"),
         "Enter": lambda: tap("RET", x, y),
-        "a click without moving": lambda: tap("LEFTMOUSE", x, y),
+        "a click as it appears": lambda: tap("LEFTMOUSE", x, y),
     }
     for name, action in stray.items():
+        tap("ESC", x, y)
+        yield 0.5
+        ask()
+        yield 0.2
         action()
         yield 1.0
         check(f"{name} changes nothing", not bpy.app.online_access)
@@ -123,7 +127,7 @@ def steps():
             simulate("MOUSEMOVE", "NOTHING", x, y)
             yield 0.2
             ask()
-            yield 0.4
+            yield 1.2
             yield from click(x + right, y - below)
             if bpy.app.online_access:
                 spot = (x + right, y - below)
@@ -141,7 +145,7 @@ def steps():
     simulate("MOUSEMOVE", "NOTHING", x, y)
     yield 0.2
     ask()
-    yield 0.4
+    yield 1.2
     for step in [*range(0, 400, 40), *range(400, 0, -40)]:
         simulate("MOUSEMOVE", "NOTHING", x + step, y - step // 2)
         yield 0.05
