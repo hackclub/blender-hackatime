@@ -48,7 +48,7 @@ def watch():
     if path:
         install(path)
         return WATCH_SECONDS if updater is not None else None
-    if updater.due():
+    if bpy.app.online_access and updater.due():
         updater.start(updater.check, "check")
     if updater.status() != shown:
         shown = updater.status()
@@ -64,7 +64,7 @@ class BLENDERHACKATIME_OT_update(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return updater is not None and updater.latest is not None and not updater.busy
+        return bpy.app.online_access and updater is not None and updater.latest is not None and not updater.busy
 
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self, width=320)
@@ -82,6 +82,10 @@ class BLENDERHACKATIME_OT_update(bpy.types.Operator):
 
 
 def draw_button(layout):
+    if not bpy.app.online_access:
+        layout.label(text="Hackatime can't send your time", icon="ERROR")
+        layout.operator("extensions.userpref_allow_online", text="Allow Online Access")
+        return
     if updater is None or updater.latest is None:
         return
     if updater.busy == "download" or updater.file:
@@ -103,11 +107,13 @@ def draw_preferences(layout):
 def register():
     global updater, shown
     bpy.utils.register_class(BLENDERHACKATIME_OT_update)
-    if bpy.app.background or own_repo() is None:
+    if bpy.app.background:
+        return
+    bpy.types.STATUSBAR_HT_header.append(draw_status_bar)
+    if own_repo() is None:
         return
     updater = updates.Updater(hooks.read_version(), bpy.app.version, fetch)
     shown = updater.status()
-    bpy.types.STATUSBAR_HT_header.append(draw_status_bar)
     bpy.app.timers.register(watch, first_interval=WATCH_SECONDS, persistent=True)
 
 
@@ -115,7 +121,8 @@ def unregister():
     global updater
     if updater is not None:
         updater = None
-        bpy.types.STATUSBAR_HT_header.remove(draw_status_bar)
         if bpy.app.timers.is_registered(watch):
             bpy.app.timers.unregister(watch)
+    if not bpy.app.background:
+        bpy.types.STATUSBAR_HT_header.remove(draw_status_bar)
     bpy.utils.unregister_class(BLENDERHACKATIME_OT_update)

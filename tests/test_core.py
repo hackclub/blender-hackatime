@@ -805,6 +805,44 @@ class UploaderTest(unittest.TestCase):
         self.assertEqual(os.listdir(cli.resource_dir()), [])
         self.assertEqual(cli.take_waiting(), [])
 
+    def test_nothing_runs_until_online_access_is_allowed(self):
+        self.internal_date()
+        self.install(cli.build_name(cli.WAKATIME))
+        self.publish()
+        online = False
+        ran = []
+
+        def run(args, timeout, given=None, started=None):
+            ran.append(args)
+            started()
+            yield
+            return mock.Mock(returncode=0, stderr=b"")
+
+        with mock.patch.object(cli, "run", run), mock.patch.object(cli.subprocess, "Popen") as popen:
+            first = cli.Sender("test", log=self.errors.append, online=lambda: online)
+            first.prepare()
+            first.submit([core.resolve(scene(), "/tmp/rocket/a.blend")])
+            first.poll()
+            first.stop()
+            self.assertIsNone(cli.find_hackatime())
+            popen.assert_not_called()
+
+            self.sender = cli.Sender("test", log=self.errors.append, online=lambda: online)
+            self.sender.prepare()
+            self.sender.submit([core.resolve(scene(), "/tmp/rocket/b.blend")])
+            self.sender.poll()
+            self.assertEqual(ran, [])
+            self.assertIsNone(cli.find_hackatime())
+            self.assertTrue(os.path.exists(cli.waiting_path()), "a crash would lose the saved time")
+            online = True
+            self.finish_sending()
+
+        self.assertTrue(cli.find_hackatime())
+        self.assertEqual(len(ran), 1)
+        self.assertEqual(ran[0][ran[0].index("--entity") + 1], "/tmp/rocket/a.blend")
+        self.assertIn("--extra-heartbeats", ran[0])
+        self.assertEqual(self.errors, [])
+
     def test_two_blenders_quitting_keep_both_queues(self):
         cli.save_waiting([{"entity": "a"}])
         cli.save_waiting([{"entity": "b"}])
