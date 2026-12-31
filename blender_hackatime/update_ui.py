@@ -3,6 +3,8 @@ import bpy
 from . import cli, hooks, updates
 
 WATCH_SECONDS = 1.0
+OFFLINE_TITLE = "Hackatime can't send your time"
+ALLOW_ONLINE = "Allow Online Access"
 
 updater = None
 shown = None
@@ -81,10 +83,42 @@ class BLENDERHACKATIME_OT_update(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class BLENDERHACKATIME_OT_ask_online(bpy.types.Operator):
+    bl_idname = "preferences.blender_hackatime_ask_online"
+    bl_label = OFFLINE_TITLE
+    bl_options = {"INTERNAL"}
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self, width=400, title=OFFLINE_TITLE, confirm_text=ALLOW_ONLINE)
+
+    def draw(self, context):
+        column = self.layout.column()
+        column.label(text="Blender's online access is off, so your time stays on this computer.")
+        column.label(text="Turning it on also lets Blender and other add-ons use the internet.")
+
+    def execute(self, context):
+        return bpy.ops.extensions.userpref_allow_online()
+
+
+def ask_online():
+    if bpy.app.online_access or bpy.app.online_access_override:
+        return None
+    windows = bpy.context.window_manager.windows
+    if not windows:
+        return WATCH_SECONDS
+    # The preferences window covers the main one, so ask there when it is open.
+    window = next((w for w in windows if any(a.type == "PREFERENCES" for a in w.screen.areas)), windows[0])
+    with bpy.context.temp_override(window=window):
+        bpy.ops.preferences.blender_hackatime_ask_online("INVOKE_DEFAULT")
+    return None
+
+
 def draw_button(layout):
     if not bpy.app.online_access:
-        layout.label(text="Hackatime can't send your time", icon="ERROR")
-        layout.operator("extensions.userpref_allow_online", text="Allow Online Access")
+        layout = layout.column() if layout.direction == "VERTICAL" else layout.row()
+        layout.alert = True
+        layout.label(text=OFFLINE_TITLE, icon="ERROR")
+        layout.operator("extensions.userpref_allow_online", text=ALLOW_ONLINE)
         return
     if updater is None or updater.latest is None:
         return
@@ -107,9 +141,11 @@ def draw_preferences(layout):
 def register():
     global updater, shown
     bpy.utils.register_class(BLENDERHACKATIME_OT_update)
+    bpy.utils.register_class(BLENDERHACKATIME_OT_ask_online)
     if bpy.app.background:
         return
     bpy.types.STATUSBAR_HT_header.append(draw_status_bar)
+    bpy.app.timers.register(ask_online, first_interval=WATCH_SECONDS, persistent=True)
     if own_repo() is None:
         return
     updater = updates.Updater(hooks.read_version(), bpy.app.version, fetch)
@@ -125,4 +161,7 @@ def unregister():
             bpy.app.timers.unregister(watch)
     if not bpy.app.background:
         bpy.types.STATUSBAR_HT_header.remove(draw_status_bar)
+    if bpy.app.timers.is_registered(ask_online):
+        bpy.app.timers.unregister(ask_online)
+    bpy.utils.unregister_class(BLENDERHACKATIME_OT_ask_online)
     bpy.utils.unregister_class(BLENDERHACKATIME_OT_update)

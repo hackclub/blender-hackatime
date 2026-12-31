@@ -8,7 +8,7 @@ Works with Blender 4.2 or newer.
 
 1. Download [blender-hackatime.zip](https://github.com/hackclub/blender-hackatime/releases/latest/download/blender-hackatime.zip).
 2. Drag the downloaded file into the Blender window and click **OK**.
-3. If the bottom of the Blender window says Hackatime can't send your time, click **Allow Online Access**. This turns on Blender's own setting, which also lets other add-ons use the internet. Until then, your time is kept on your computer.
+3. If Blender says Hackatime can't send your time, click **Allow Online Access**. If you closed that message, use the red button at the bottom of the Blender window. This turns on Blender's own setting, which also lets other add-ons use the internet. Until then, your time is kept on your computer.
 4. Open the add-on's preferences and click **Set Hackatime API Key**. Skip this if `~/.wakatime.cfg` already has your key.
 
 When there is a new version, an **Update Hackatime** button appears at the bottom of the Blender window.
